@@ -1,0 +1,139 @@
+name: Publish Android test release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    name: Verify release metadata
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Verify tag matches project version
+        shell: pwsh
+        run: |
+          $match = Select-String -LiteralPath gradle.properties `
+            -Pattern '^shipingVersion=(\d+\.\d+\.\d+)$'
+          if ($null -eq $match -or $match.Matches.Count -ne 1) {
+            throw 'gradle.properties must contain one shipingVersion=major.minor.patch entry'
+          }
+          $expectedTag = "v$($match.Matches[0].Groups[1].Value)"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Release tag $env:GITHUB_REF_NAME must match $expectedTag"
+          }
+
+  build:
+    name: Build signed Android test APK
+    needs: metadata
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Prepare Android SDK 36 toolchain
+        shell: bash
+        run: |
+          sdkmanager_path="$(
+            find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit
+          )"
+          test -n "$sdkmanager_path"
+          "$sdkmanager_path" --sdk_root="$ANDROID_HOME" \
+            "platforms;android-36" \
+            "build-tools;35.0.0"
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$build_tools/apksigner"
+          test -x "$build_tools/zipalign"
+          echo "$build_tools" >> "$GITHUB_PATH"
+
+      - name: Test and build release APK
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon \
+            :app:testReleaseUnitTest \
+            :app:assembleRelease
+
+      - name: Sign temporary test APK
+        shell: bash
+        run: |
+          unsigned_apk="app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -f "$unsigned_apk"
+          aligned_apk="$RUNNER_TEMP/yijian-android-aligned.apk"
+          signed_apk="$RUNNER_TEMP/yijian-android-signed.apk"
+          keystore="$RUNNER_TEMP/yijian-android-test.jks"
+          password="$(openssl rand -hex 24)"
+
+          cleanup() {
+            rm -f "$aligned_apk" "$signed_apk" "$keystore"
+          }
+          trap cleanup EXIT
+
+          keytool -genkeypair -noprompt \
+            -keystore "$keystore" \
+            -storepass "$password" \
+            -keypass "$password" \
+            -alias yijian-test \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 3650 \
+            -dname "CN=YiJian Test,O=dripai,C=CN"
+
+          zipalign -P 16 -f 4 "$unsigned_apk" "$aligned_apk"
+          apksigner sign \
+            --ks "$keystore" \
+            --ks-key-alias yijian-test \
+            --ks-pass "pass:$password" \
+            --key-pass "pass:$password" \
+            --out "$signed_apk" \
+            "$aligned_apk"
+          apksigner verify --verbose --print-certs "$signed_apk"
+          zipalign -P 16 -c 4 "$signed_apk"
+          mv "$signed_apk" "$unsigned_apk"
+
+      - name: Package release assets
+        shell: bash
+        run: |
+          apk="app/build/outputs/apk/release/app-release-unsigned.apk"
+          mkdir -p release-assets
+          asset="YiJian-${GITHUB_REF_NAME}-android-test.apk"
+          cp "$apk" "release-assets/$asset"
+          sha256sum "release-assets/$asset" > "release-assets/$asset.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yijian-android-test
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: yijian-android-test
+          path: release-assets
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          prerelease: false
+          generate_release_notes: true
+          files: release-assets/*
+          fail_on_unmatched_files: true
