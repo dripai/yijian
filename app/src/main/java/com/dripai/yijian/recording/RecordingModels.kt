@@ -1,4 +1,4 @@
-package com.dripai.shiping.recording
+package com.dripai.yijian.recording
 
 enum class RecordingPhase {
     Idle,

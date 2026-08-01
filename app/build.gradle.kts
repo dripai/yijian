@@ -4,20 +4,21 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.devtools.ksp")
 }
 
 android {
-    namespace = "com.dripai.shiping"
+    namespace = "com.dripai.yijian"
     compileSdk = 36
 
     defaultConfig {
-        val releaseVersion = providers.gradleProperty("shipingVersion").get()
+        val releaseVersion = providers.gradleProperty("yijianVersion").get()
         val versionParts = releaseVersion.split('.').map(String::toInt)
         require(versionParts.size == 3) {
-            "shipingVersion must use major.minor.patch format"
+            "yijianVersion must use major.minor.patch format"
         }
 
-        applicationId = "com.dripai.shiping"
+        applicationId = "com.dripai.yijian"
         minSdk = 26
         targetSdk = 36
         versionCode = versionParts[0] * 1_000_000 +
@@ -58,6 +59,9 @@ kotlin {
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.06.00")
+    val media3Version = "1.10.1"
+    val cameraXVersion = "1.6.1"
+    val roomVersion = "2.8.4"
 
     implementation(composeBom)
     androidTestImplementation(composeBom)
@@ -70,7 +74,26 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
 
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-ui-compose-material3:$media3Version")
+    implementation("androidx.media3:media3-transformer:$media3Version")
+    implementation("androidx.media3:media3-effect:$media3Version")
+
+    implementation("androidx.camera:camera-core:$cameraXVersion")
+    implementation("androidx.camera:camera-camera2:$cameraXVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
+    implementation("androidx.camera:camera-view:$cameraXVersion")
+    implementation("androidx.camera:camera-video:$cameraXVersion")
+
+    implementation("androidx.room:room-runtime:$roomVersion")
+    implementation("androidx.room:room-ktx:$roomVersion")
+    ksp("androidx.room:room-compiler:$roomVersion")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }

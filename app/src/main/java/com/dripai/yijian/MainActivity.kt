@@ -1,10 +1,11 @@
-package com.dripai.shiping
+package com.dripai.yijian
 
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -12,19 +13,32 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import com.dripai.shiping.recording.AudioMode
-import com.dripai.shiping.recording.RecordingConfig
-import com.dripai.shiping.recording.RecordingHistoryRepository
-import com.dripai.shiping.recording.RecordingItem
-import com.dripai.shiping.recording.RecordingService
-import com.dripai.shiping.recording.RecordingStateStore
-import com.dripai.shiping.ui.ShiPingApp
-import com.dripai.shiping.ui.theme.ShiPingTheme
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import com.dripai.yijian.editor.data.ProjectRepository
+import com.dripai.yijian.editor.media.ExportCoordinator
+import com.dripai.yijian.recording.AudioMode
+import com.dripai.yijian.recording.RecordingConfig
+import com.dripai.yijian.recording.RecordingHistoryRepository
+import com.dripai.yijian.recording.RecordingItem
+import com.dripai.yijian.recording.RecordingService
+import com.dripai.yijian.recording.RecordingStateStore
+import com.dripai.yijian.ui.YiJianApp
+import com.dripai.yijian.ui.theme.YiJianTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var pendingConfig: RecordingConfig? = null
     private val historyRepository by lazy {
         RecordingHistoryRepository(applicationContext)
+    }
+    private val projectRepository by lazy {
+        ProjectRepository(applicationContext)
+    }
+    private val exportCoordinator by lazy {
+        ExportCoordinator(applicationContext, projectRepository)
     }
 
     private val audioPermissionLauncher =
@@ -75,9 +89,13 @@ class MainActivity : ComponentActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        lifecycleScope.launch {
+            projectRepository.recoverInterruptedJobs()
+        }
+
         setContent {
-            ShiPingTheme {
-                ShiPingApp(
+            YiJianTheme {
+                YiJianApp(
                     state = RecordingStateStore.state,
                     onStart = ::requestRecording,
                     onStop = { RecordingService.stop(this) },
@@ -85,8 +103,11 @@ class MainActivity : ComponentActivity() {
                     onRenameRecording = historyRepository::rename,
                     onDeleteRecording = historyRepository::delete,
                     onLoadRecordingDetails = historyRepository::loadDetails,
-                    canOpenRecording = ::canOpenRecording,
-                    onOpenRecording = ::openRecording,
+                    canOpenExternalRecording = ::canOpenRecording,
+                    onOpenExternalRecording = ::openRecording,
+                    projects = projectRepository,
+                    exporter = exportCoordinator,
+                    onFullscreenChanged = ::setPlayerFullscreen,
                 )
             }
         }
@@ -140,4 +161,19 @@ class MainActivity : ComponentActivity() {
             setDataAndType(recording.uri, "video/mp4")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+
+    private fun setPlayerFullscreen(fullscreen: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (fullscreen) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+        }
+    }
 }

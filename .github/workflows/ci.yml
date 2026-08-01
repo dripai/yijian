@@ -2,9 +2,12 @@ name: Android CI
 
 on:
   push:
-    branches:
-      - main
-  pull_request:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: android-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -38,15 +41,29 @@ jobs:
         shell: bash
         run: |
           chmod +x ./gradlew
-          grep -Eq '^shipingVersion=[0-9]+\.[0-9]+\.[0-9]+$' gradle.properties
+          version="$(sed -nE 's/^yijianVersion=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' gradle.properties)"
+          test -n "$version"
+          test "$GITHUB_REF_NAME" = "v$version"
           ./gradlew --no-daemon --version
 
-      - name: Test and build debug APK
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Test, lint and build debug APK
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
           name: yijian-android-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
 
+      - name: Upload verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yijian-android-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14

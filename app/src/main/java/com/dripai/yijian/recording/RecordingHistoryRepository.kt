@@ -1,4 +1,4 @@
-package com.dripai.shiping.recording
+package com.dripai.yijian.recording
 
 import android.content.ContentUris
 import android.content.ContentValues
@@ -10,8 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
-import com.dripai.shiping.BuildConfig
+import com.dripai.yijian.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -99,6 +100,7 @@ class RecordingHistoryRepository(
             readDetails(recording)
         }
 
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun loadFromMediaStore(): List<RecordingItem> {
         val collection = MediaStore.Video.Media.getContentUri(
             MediaStore.VOLUME_EXTERNAL_PRIMARY,
@@ -110,7 +112,7 @@ class RecordingHistoryRepository(
             MediaStore.Video.Media.SIZE,
             MediaStore.Video.Media.DATE_ADDED,
         )
-        val directory = "${Environment.DIRECTORY_MOVIES}/ShiPing/"
+        val directory = "${Environment.DIRECTORY_MOVIES}/一剪/"
         val recordings = mutableListOf<RecordingItem>()
 
         context.contentResolver.query(
@@ -127,7 +129,7 @@ class RecordingHistoryRepository(
             val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
 
             while (cursor.moveToNext()) {
-                val displayName = cursor.getString(nameColumn) ?: "ShiPing 录制.mp4"
+                val displayName = cursor.getString(nameColumn) ?: "一剪录制.mp4"
                 recordings += RecordingItem(
                     uri = ContentUris.withAppendedId(collection, cursor.getLong(idColumn)),
                     displayName = displayName,
@@ -144,7 +146,7 @@ class RecordingHistoryRepository(
     private fun loadFromLegacyDirectory(): List<RecordingItem> {
         val root = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
             ?: return emptyList()
-        val directory = File(root, "ShiPing")
+        val directory = File(root, "一剪")
         val files = directory.listFiles { file ->
             file.isFile && file.extension.equals("mp4", ignoreCase = true)
         }.orEmpty()
@@ -273,7 +275,7 @@ class RecordingHistoryRepository(
     }
 
     companion object {
-        private const val MEDIA_DIRECTORY = "Movies/ShiPing/"
+        private const val MEDIA_DIRECTORY = "Movies/一剪/"
         private const val INVALID_FILE_NAME_CHARACTERS = "\\/:*?\"<>|"
 
         private fun friendlyMediaFormat(mime: String): String = when (mime) {

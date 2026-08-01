@@ -1,4 +1,4 @@
-package com.dripai.shiping.recording
+package com.dripai.yijian.recording
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow

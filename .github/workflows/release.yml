@@ -19,9 +19,9 @@ jobs:
         shell: pwsh
         run: |
           $match = Select-String -LiteralPath gradle.properties `
-            -Pattern '^shipingVersion=(\d+\.\d+\.\d+)$'
+            -Pattern '^yijianVersion=(\d+\.\d+\.\d+)$'
           if ($null -eq $match -or $match.Matches.Count -ne 1) {
-            throw 'gradle.properties must contain one shipingVersion=major.minor.patch entry'
+            throw 'gradle.properties must contain one yijianVersion=major.minor.patch entry'
           }
           $expectedTag = "v$($match.Matches[0].Groups[1].Value)"
           if ($env:GITHUB_REF_NAME -ne $expectedTag) {

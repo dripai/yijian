@@ -1,4 +1,4 @@
-package com.dripai.shiping.ui.theme
+package com.dripai.yijian.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -32,7 +32,7 @@ private val LightColors = lightColorScheme(
 )
 
 @Composable
-fun ShiPingTheme(
+fun YiJianTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit,

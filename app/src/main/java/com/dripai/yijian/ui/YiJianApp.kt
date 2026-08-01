@@ -1,7 +1,8 @@
-package com.dripai.shiping.ui
+package com.dripai.yijian.ui
 
 import android.os.Build
 import android.text.format.Formatter
+import android.net.Uri
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -62,15 +63,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.dripai.shiping.BuildConfig
-import com.dripai.shiping.R
-import com.dripai.shiping.recording.AudioMode
-import com.dripai.shiping.recording.RecordingConfig
-import com.dripai.shiping.recording.RecordingDetails
-import com.dripai.shiping.recording.RecordingItem
-import com.dripai.shiping.recording.RecordingPhase
-import com.dripai.shiping.recording.RecordingUiState
-import com.dripai.shiping.recording.VideoQuality
+import com.dripai.yijian.BuildConfig
+import com.dripai.yijian.R
+import com.dripai.yijian.capture.CameraCaptureScreen
+import com.dripai.yijian.editor.data.AssetSource
+import com.dripai.yijian.editor.data.ProjectRepository
+import com.dripai.yijian.editor.media.ExportCoordinator
+import com.dripai.yijian.recording.AudioMode
+import com.dripai.yijian.recording.RecordingConfig
+import com.dripai.yijian.recording.RecordingDetails
+import com.dripai.yijian.recording.RecordingItem
+import com.dripai.yijian.recording.RecordingPhase
+import com.dripai.yijian.recording.RecordingUiState
+import com.dripai.yijian.recording.VideoQuality
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -79,15 +84,23 @@ import java.util.Locale
 
 private enum class AppTab(
     val label: String,
-    @DrawableRes val icon: Int,
+    @param:DrawableRes val icon: Int,
 ) {
     Record("录制", R.drawable.ic_nav_record),
+    Capture("相机", R.drawable.ic_video),
+    Projects("创作", R.drawable.ic_play),
     History("记录", R.drawable.ic_nav_history),
     About("关于", R.drawable.ic_nav_about),
 }
 
+private data class PlayerTarget(
+    val uri: Uri,
+    val title: String,
+    val recording: RecordingItem,
+)
+
 @Composable
-fun ShiPingApp(
+fun YiJianApp(
     state: StateFlow<RecordingUiState>,
     onStart: (RecordingConfig) -> Unit,
     onStop: () -> Unit,
@@ -95,11 +108,42 @@ fun ShiPingApp(
     onRenameRecording: suspend (RecordingItem, String) -> RecordingItem,
     onDeleteRecording: suspend (RecordingItem) -> Unit,
     onLoadRecordingDetails: suspend (RecordingItem) -> RecordingDetails,
-    canOpenRecording: (RecordingItem) -> Boolean,
-    onOpenRecording: (RecordingItem) -> Boolean,
+    canOpenExternalRecording: (RecordingItem) -> Boolean,
+    onOpenExternalRecording: (RecordingItem) -> Boolean,
+    projects: ProjectRepository,
+    exporter: ExportCoordinator,
+    onFullscreenChanged: (Boolean) -> Unit,
 ) {
     val uiState by state.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableStateOf(AppTab.Record) }
+    var playerTarget by remember { mutableStateOf<PlayerTarget?>(null) }
+    var editorProjectId by remember { mutableStateOf<String?>(null) }
+    var rootError by remember { mutableStateOf<String?>(null) }
+    val coroutineScope = rememberCoroutineScope()
+
+    playerTarget?.let { target ->
+        BuiltInPlayerScreen(
+            uri = target.uri,
+            title = target.title,
+            onBack = { playerTarget = null },
+            onOpenExternal = {
+                if (!onOpenExternalRecording(target.recording)) {
+                    rootError = "没有应用可以打开该视频"
+                }
+            },
+            onFullscreenChanged = onFullscreenChanged,
+        )
+        return
+    }
+    editorProjectId?.let { projectId ->
+        EditorScreen(
+            projectId = projectId,
+            repository = projects,
+            exporter = exporter,
+            onBack = { editorProjectId = null },
+        )
+        return
+    }
 
     Scaffold(
         bottomBar = {
@@ -127,6 +171,23 @@ fun ShiPingApp(
                 onStop = onStop,
                 contentPadding = padding,
             )
+            AppTab.Capture -> CameraCaptureScreen(
+                padding = padding,
+                onCaptured = { uri, displayName, mimeType, source ->
+                    coroutineScope.launch {
+                        try {
+                            projects.registerPersistentAsset(uri, displayName, mimeType, source)
+                        } catch (error: Exception) {
+                            rootError = error.readableMessage("素材已保存，但无法登记到素材库")
+                        }
+                    }
+                },
+            )
+            AppTab.Projects -> ProjectsScreen(
+                padding = padding,
+                repository = projects,
+                onOpenProject = { editorProjectId = it },
+            )
             AppTab.History -> HistoryScreen(
                 uiState = uiState,
                 padding = padding,
@@ -134,11 +195,42 @@ fun ShiPingApp(
                 onRenameRecording = onRenameRecording,
                 onDeleteRecording = onDeleteRecording,
                 onLoadRecordingDetails = onLoadRecordingDetails,
-                canOpenRecording = canOpenRecording,
-                onOpenRecording = onOpenRecording,
+                canOpenExternalRecording = canOpenExternalRecording,
+                onPlayRecording = { recording ->
+                    playerTarget = PlayerTarget(
+                        recording.uri,
+                        recording.displayName.removeMp4Suffix(),
+                        recording,
+                    )
+                },
+                onOpenExternalRecording = onOpenExternalRecording,
+                onEditRecording = { recording ->
+                    coroutineScope.launch {
+                        try {
+                            val asset = projects.registerPersistentAsset(
+                                recording.uri,
+                                recording.displayName,
+                                "video/mp4",
+                                AssetSource.ScreenRecording,
+                            )
+                            editorProjectId = projects.createProject(listOf(asset.id))
+                        } catch (error: Exception) {
+                            rootError = error.readableMessage("无法从录像创建草稿")
+                        }
+                    }
+                },
             )
             AppTab.About -> AboutScreen(padding)
         }
+    }
+
+    rootError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { rootError = null },
+            title = { Text("操作失败") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { rootError = null }) { Text("关闭") } },
+        )
     }
 }
 
@@ -400,8 +492,10 @@ private fun HistoryScreen(
     onRenameRecording: suspend (RecordingItem, String) -> RecordingItem,
     onDeleteRecording: suspend (RecordingItem) -> Unit,
     onLoadRecordingDetails: suspend (RecordingItem) -> RecordingDetails,
-    canOpenRecording: (RecordingItem) -> Boolean,
-    onOpenRecording: (RecordingItem) -> Boolean,
+    canOpenExternalRecording: (RecordingItem) -> Boolean,
+    onPlayRecording: (RecordingItem) -> Unit,
+    onOpenExternalRecording: (RecordingItem) -> Boolean,
+    onEditRecording: (RecordingItem) -> Unit,
 ) {
     var recordings by remember { mutableStateOf(emptyList<RecordingItem>()) }
     var loading by remember { mutableStateOf(true) }
@@ -471,13 +565,19 @@ private fun HistoryScreen(
                 EmptyHistoryMessage(loadError.orEmpty())
             }
             recordings.isEmpty() -> item {
-                EmptyHistoryMessage("还没有录制记录\n视频会保存到 Movies/ShiPing")
+                EmptyHistoryMessage("还没有录制记录\n视频会保存到 Movies/一剪")
             }
             else -> items(recordings, key = { it.uri.toString() }) { recording ->
                 RecordingListItem(
                     recording = recording,
-                    playable = canOpenRecording(recording),
-                    onClick = { onOpenRecording(recording) },
+                    externalPlayerAvailable = canOpenExternalRecording(recording),
+                    onClick = { onPlayRecording(recording) },
+                    onOpenExternal = {
+                        if (!onOpenExternalRecording(recording)) {
+                            operationError = "没有应用可以打开该视频"
+                        }
+                    },
+                    onEdit = { onEditRecording(recording) },
                     onRename = { renameTarget = recording },
                     onShowDetails = { detailsTarget = recording },
                     onDelete = { deleteTarget = recording },
@@ -564,8 +664,10 @@ private fun HistoryScreen(
 @Composable
 private fun RecordingListItem(
     recording: RecordingItem,
-    playable: Boolean,
+    externalPlayerAvailable: Boolean,
     onClick: () -> Unit,
+    onOpenExternal: () -> Unit,
+    onEdit: () -> Unit,
     onRename: () -> Unit,
     onShowDetails: () -> Unit,
     onDelete: () -> Unit,
@@ -615,22 +717,18 @@ private fun RecordingListItem(
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 },
-                trailingContent = if (playable) {
-                    {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_play),
-                            contentDescription = "播放",
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                } else {
-                    null
+                trailingContent = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_play),
+                        contentDescription = "应用内播放",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
                 },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.combinedClickable(
-                    onClickLabel = if (playable) "播放录像" else null,
+                    onClickLabel = "应用内播放录像",
                     onLongClickLabel = "录像操作",
-                    onClick = { if (playable) onClick() },
+                    onClick = onClick,
                     onLongClick = { menuExpanded = true },
                 ),
             )
@@ -640,6 +738,22 @@ private fun RecordingListItem(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
         ) {
+            DropdownMenuItem(
+                text = { Text("编辑") },
+                onClick = {
+                    menuExpanded = false
+                    onEdit()
+                },
+            )
+            if (externalPlayerAvailable) {
+                DropdownMenuItem(
+                    text = { Text("使用其他应用打开") },
+                    onClick = {
+                        menuExpanded = false
+                        onOpenExternal()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("重命名") },
                 onClick = {
@@ -845,7 +959,7 @@ private fun AboutScreen(padding: PaddingValues) {
             tint = MaterialTheme.colorScheme.primary,
         )
         Spacer(Modifier.height(12.dp))
-        Text("ShiPing", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Text("一剪", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         Text(
             "v${BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.labelLarge,
@@ -853,7 +967,7 @@ private fun AboutScreen(padding: PaddingValues) {
         )
         Spacer(Modifier.height(20.dp))
         Text(
-            "轻量、直接的屏幕录制工具\n\nKotlin + Material 3 移动界面\nAndroid 原生录屏管线\n\nGitHub: dripai/shitu",
+            "屏幕录制、相机采集与非破坏性视频创作\n\nKotlin + Material 3 移动界面\nAndroid 原生媒体管线\n\nGitHub: dripai/yijian",
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

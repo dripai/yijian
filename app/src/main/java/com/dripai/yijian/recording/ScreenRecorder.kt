@@ -1,7 +1,9 @@
-package com.dripai.shiping.recording
+package com.dripai.yijian.recording
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
@@ -51,7 +53,7 @@ class ScreenRecorder(
 
     fun start() {
         check(worker == null) { "ScreenRecorder can only be started once" }
-        worker = Thread(::record, "shiping-android-recorder").also(Thread::start)
+        worker = Thread(::record, "yijian-android-recorder").also(Thread::start)
     }
 
     fun stop() {
@@ -110,7 +112,7 @@ class ScreenRecorder(
             audioRecord?.startRecording()
 
             virtualDisplay = projection.createVirtualDisplay(
-                "ShiPing Screen Recording",
+                "一剪屏幕录制",
                 size.width,
                 size.height,
                 context.resources.displayMetrics.densityDpi,
@@ -170,6 +172,9 @@ class ScreenRecorder(
     private fun createAudioPipeline(): AudioPipeline? {
         if (config.audioMode == AudioMode.None) {
             return null
+        }
+        check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            "录音权限未授权，不能创建音频采集管线"
         }
         if (config.audioMode == AudioMode.System && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             error("系统声音录制需要 Android 10 或更高版本")
@@ -525,7 +530,7 @@ private class RecordingOutput private constructor(
     companion object {
         fun create(context: Context): RecordingOutput {
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
-            val fileName = "ShiPing_$timestamp.mp4"
+            val fileName = "一剪_录屏_$timestamp.mp4"
 
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
@@ -533,7 +538,7 @@ private class RecordingOutput private constructor(
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                     put(
                         MediaStore.Video.Media.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_MOVIES}/ShiPing",
+                        "${Environment.DIRECTORY_MOVIES}/一剪",
                     )
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
@@ -563,7 +568,7 @@ private class RecordingOutput private constructor(
             } else {
                 val directory = File(
                     context.getExternalFilesDir(Environment.DIRECTORY_MOVIES),
-                    "ShiPing",
+                    "一剪",
                 )
                 check(directory.exists() || directory.mkdirs()) {
                     "无法创建录制输出目录"

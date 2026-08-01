@@ -2,5 +2,14 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-files-path
         name="recordings"
-        path="Movies/ShiPing/" />
+        path="Movies/一剪/" />
+    <files-path
+        name="assets"
+        path="assets/" />
+    <external-files-path
+        name="exports"
+        path="Movies/一剪/Exports/" />
+    <external-files-path
+        name="photos"
+        path="Pictures/一剪/" />
 </paths>

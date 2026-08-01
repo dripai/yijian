@@ -1,8 +1,7 @@
 # 一剪 Android
 
-“一剪”是从 ShiTu 仓库独立出来的原生 Android 视频应用项目。当前可用产品仍使用
-`ShiPing` 名称和 `com.dripai.shiping` 应用 ID；品牌名称与应用 ID 是否更换需要单独
-决策，迁移本身不改变已验证的应用行为。
+“一剪”是从 ShiTu 仓库独立出来的原生 Android 视频应用项目。正式产品名称为“一剪”，
+应用 ID 为 `com.dripai.yijian`；内部 ASCII 标识使用 `YiJian`/`yijian`。
 
 ## 当前已实现
 
@@ -12,9 +11,15 @@
 - 无声音、系统声音、麦克风三种声音来源；
 - 前台录制服务、系统通知停止录制；
 - 获得录屏授权后自动退到后台；
-- `MediaMuxer` 输出 MP4，并通过 `MediaStore` 保存到 `Movies/ShiPing`；
-- 录制记录、重命名、删除和媒体详情；
-- 当前点击记录后由系统播放器打开。
+- `MediaMuxer` 输出 MP4，并通过 `MediaStore` 保存到 `Movies/一剪`；
+- 录制记录、重命名、删除、媒体详情和 Media3 应用内播放；
+- CameraX 相机预览、拍照、前后摄像头录像；
+- 系统照片选择器和文档选择器导入视频、图片和音频；
+- Room 素材库、非破坏性草稿、主视频轨/背景音轨和任务状态；
+- 片段裁剪、排序、删除、首尾静止帧、文字/图片覆盖与撤销/重做；
+- 使用同一份 Media3 `Composition` 进行草稿预览和 Transformer MP4 导出；
+- 导出先写临时文件，校验后通过 `MediaStore IS_PENDING` 原子发布视频和缩略图；
+- 后端无关的 AI 异步任务协议，以及提交、刷新、取消、重试和结果素材校验。
 
 应用不创建录制悬浮窗，也不申请“显示在其他应用上层”权限。聊天、金融和隐私应用
 可能通过 Android 或厂商安全策略让录制结果黑屏或模糊，本应用不绕过这些保护。
@@ -26,10 +31,15 @@
 - Android Gradle Plugin 8.13.2；
 - Kotlin 2.3.21；
 - Compose BOM 2026.06.00；
+- Media3 1.10.1；
+- CameraX 1.6.1；
+- Room 2.8.4；
 - Gradle Wrapper 8.13；
-- JDK 17。
+- JVM 目标 17（构建可使用 JDK 17 或 21）。
 
 项目目录包含中文，Windows 上通过 `android.overridePathCheck=true` 允许 AGP 构建。
+如果 Gradle 的单元测试工作进程在中文路径下报告测试类不存在，可临时把项目映射到
+纯 ASCII 盘符后执行同一命令，例如 `subst Y: <项目绝对路径>`；这不改变仓库内容。
 
 ## 本地构建
 
@@ -45,8 +55,21 @@ Linux/macOS：
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-版本号统一维护在 `gradle.properties` 的 `shipingVersion`。发布标签必须严格匹配
-`v<shipingVersion>`。
+## GitHub Actions 编译
+
+`.github/workflows/ci.yml` 只在推送 `v*` 版本标签时执行，并要求标签严格等于
+`v<yijianVersion>`：
+
+```bash
+./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+普通分支推送、Pull Request 和手动运行不会触发编译。标签构建成功后，从本次运行的
+Artifacts 下载 `yijian-android-debug`；单元测试和 Lint 报告位于
+`yijian-android-reports`。两个产物默认保留 14 天。
+
+版本号统一维护在 `gradle.properties` 的 `yijianVersion`。发布标签必须严格匹配
+`v<yijianVersion>`。
 
 ## 发布说明
 
@@ -56,8 +79,10 @@ Linux/macOS：
 正式分发前必须建立稳定的 upload key / app signing key，并增加 AAB 发布流程。私钥
 不得写入仓库，应通过 GitHub Secrets 或应用商店签名服务注入。
 
+CameraX、播放器和编辑导出本轮只完成了编译与 JVM 单元测试验证，尚未在真实设备上
+验证摄像头、硬件编码、横竖屏、长视频导出和不同 Android 版本的存储行为。
+
 ## 项目文档
 
 - [迁移与会话上下文](docs/CONTEXT.md)
 - [产品闭环与技术路线](docs/ROADMAP.md)
-

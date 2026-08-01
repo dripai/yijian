@@ -1,4 +1,4 @@
-package com.dripai.shiping.recording
+package com.dripai.yijian.recording
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,8 +12,8 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.content.ContextCompat
-import com.dripai.shiping.MainActivity
-import com.dripai.shiping.R
+import com.dripai.yijian.MainActivity
+import com.dripai.yijian.R
 
 class RecordingService : Service(), ScreenRecorder.Callbacks {
     private var recorder: ScreenRecorder? = null
@@ -127,7 +127,7 @@ class RecordingService : Service(), ScreenRecorder.Callbacks {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_recording_notification)
             .setContentTitle(getString(R.string.recording_notification_title))
-            .setContentText("点击返回 ShiPing，或使用下方操作停止录制")
+            .setContentText("点击返回一剪，或使用下方操作停止录制")
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -172,14 +172,14 @@ class RecordingService : Service(), ScreenRecorder.Callbacks {
     }
 
     companion object {
-        private const val ACTION_START = "com.dripai.shiping.action.START_RECORDING"
-        private const val ACTION_STOP = "com.dripai.shiping.action.STOP_RECORDING"
+        private const val ACTION_START = "com.dripai.yijian.action.START_RECORDING"
+        private const val ACTION_STOP = "com.dripai.yijian.action.STOP_RECORDING"
         private const val EXTRA_RESULT_CODE = "result_code"
         private const val EXTRA_PROJECTION_DATA = "projection_data"
         private const val EXTRA_QUALITY = "quality"
         private const val EXTRA_FRAME_RATE = "frame_rate"
         private const val EXTRA_AUDIO_MODE = "audio_mode"
-        private const val CHANNEL_ID = "shiping_recording"
+        private const val CHANNEL_ID = "yijian_recording"
         private const val NOTIFICATION_ID = 1108
 
         fun start(

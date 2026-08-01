@@ -8,8 +8,8 @@
 - 本项目是独立原生 Android 应用，只使用 Kotlin/Jetpack Compose 和 Android 官方
   媒体能力。
 - 不重新引入 Rust、JNI 或与桌面端共用的构建链。
-- 当前应用 ID 是 `com.dripai.shiping`，没有明确确认时不得修改。
-- 当前用户可见名称仍是 ShiPing。“一剪”是否成为正式品牌名称需要单独确认。
+- 当前应用 ID 是 `com.dripai.yijian`，没有明确确认时不得修改。
+- 当前正式品牌名和用户可见名称都是“一剪”；内部 ASCII 标识使用 `YiJian`/`yijian`。
 - `docs/CONTEXT.md` 记录迁移前已经确认的产品行为；不得把规划中能力描述成已实现。
 
 ## 技术核验
@@ -31,9 +31,10 @@
 
 ## 版本与发布
 
-- 版本号只维护在 `gradle.properties` 的 `shipingVersion`。
+- 版本号只维护在 `gradle.properties` 的 `yijianVersion`。
 - 版本变更后执行 Debug/Release 单元测试和 APK 构建。
-- 先推送分支并确认 CI 成功，再创建匹配版本的 tag；不得覆盖已有 tag。
+- 只有匹配版本的 `v*` tag 提交会触发 GitHub Actions 编译；创建 tag 前必须在本地完成
+  Debug/Release 验证，且不得覆盖已有 tag。
 - 正式发布必须使用稳定签名，临时测试证书只能用于真机体验包。
 
 ## 验证

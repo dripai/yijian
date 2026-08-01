@@ -19,7 +19,7 @@ flowchart LR
 
 ## 推荐模块
 
-第一阶段可以保留单一 `app` 模块；播放器与剪辑启动后再按下列边界拆分：
+当前继续保留单一 `app` 模块，并在包级按下列边界组织；只有测试和发布边界明确后再拆分：
 
 ```text
 app/                    应用入口、导航、依赖组装
@@ -86,7 +86,7 @@ https://developer.android.com/training/data-storage/room
 - `androidx.media3:media3-transformer:1.10.1`
 - `androidx.media3:media3-effect:1.10.1`
 
-实施时必须重新核对项目依赖和官方最新稳定版本：
+本轮已经按项目依赖和官方稳定版本核对：
 https://developer.android.com/media/media3/ui/compose
 
 ### 剪辑与导出
@@ -94,16 +94,18 @@ https://developer.android.com/media/media3/ui/compose
 Media3 `Composition` 负责表达多素材时间线，`EditedMediaItemSequence` 表示顺序或轨道，
 `EditedMediaItem` 表示单个素材及其裁剪和效果，`Transformer` 输出最终 MP4。
 
-第一版支持：
+当前实现支持：
 
 - 视频片段裁剪；
 - 视频、图片、音频顺序拼接；
 - 图片作为指定时长的开场/结束片段；
 - 文字、Logo 和静态图片覆盖；
 - 背景音乐；
-- 统一分辨率和横竖屏画布；
 - 导出进度、取消和错误反馈；
 - 成功后原子发布到 MediaStore。
+
+统一画布比例、最大分辨率和导出质量仍需产品确认，当前按素材与设备编码能力处理，
+不会把尚未确定的约束写死。
 
 官方资料：
 
@@ -121,15 +123,16 @@ Media3 `Composition` 负责表达多素材时间线，`EditedMediaItemSequence` 
   → 创建临时输出
   → Transformer 导出
   → 校验文件和媒体信息
+  → 生成临时缩略图
   → MediaStore IS_PENDING 发布
-  → 生成缩略图
-  → 标记 ExportJob 成功
+  → 素材与 ExportJob 在同一数据库事务中标记成功
 ```
 
 任一步失败都保留原素材和草稿，并清理未完成临时文件，不得留下半成品记录。
 
-较长导出需要前台进度和取消能力。WorkManager 可处理可靠长任务，但 Android 16 对
-长期 Worker 的 job quota 有额外限制，实施时需根据用户主动导出的场景核对：
+当前导出随应用进程运行，支持前台页面进度和取消；进程中断后会清理临时文件并把任务
+明确标记失败。跨后台的长时间可靠导出尚未实现。WorkManager 可处理可靠长任务，但
+Android 16 对长期 Worker 的 job quota 有额外限制，实施时需根据用户主动导出的场景核对：
 https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running
 
 ## AI 素材管线
@@ -169,43 +172,45 @@ AI 输出统一为 PNG/JPEG、H.264/AAC MP4、AAC/WAV、JSON/SRT，不让模型�
 - [x] 增加 Gradle 8.13 Wrapper
 - [x] 建立独立版本属性
 - [x] 建立独立 CI/测试 Release 配置
-- [ ] 配置远端仓库
+- [x] 配置远端仓库
 - [ ] 建立正式签名和 AAB 发布
 
 ### 阶段 1：内置播放器
 
-- [ ] Media3 ExoPlayer
-- [ ] Compose Material3 Player
-- [ ] 返回、错误、全屏和横竖屏
-- [ ] 保留“使用其他应用打开”入口
+- [x] Media3 ExoPlayer
+- [x] Compose Material3 Player
+- [x] 返回、错误、全屏和横竖屏
+- [x] 保留“使用其他应用打开”入口
 
 ### 阶段 2：CameraX
 
-- [ ] 相机预览
-- [ ] 拍照
-- [ ] 前后摄像头录像
-- [ ] 照片选择器导入
+- [x] 相机预览
+- [x] 拍照
+- [x] 前后摄像头录像
+- [x] 照片选择器导入
 
 ### 阶段 3：草稿和素材库
 
-- [ ] Room 数据库
-- [ ] Project/Track/Clip 模型
-- [ ] 素材引用与缩略图
-- [ ] 草稿恢复和数据迁移
+- [x] Room 数据库与 v1 schema
+- [x] Project/Track/Clip 模型
+- [x] 素材引用与缩略图
+- [x] 草稿恢复和中断任务恢复
+- [ ] 数据库升级迁移（首版 schema 尚无旧版本可迁移）
 
 ### 阶段 4：基础剪辑闭环
 
-- [ ] 时间线 UI
-- [ ] 裁剪、排序和删除片段
-- [ ] 开场封面、首尾帧和结束场
-- [ ] 文字与图片覆盖
-- [ ] CompositionPlayer 预览
-- [ ] Transformer MP4 导出
+- [x] 时间线 UI
+- [x] 裁剪、排序和删除片段
+- [x] 开场/结束图片与首尾静止帧
+- [x] 文字与图片覆盖
+- [x] CompositionPlayer 预览
+- [x] Transformer MP4 导出
+- [ ] 后台长时间可靠导出
 
 ### 阶段 5：AI
 
-- [ ] 后端任务协议
-- [ ] 上传、取消、重试和结果校验
+- [x] 后端无关任务协议
+- [x] 提交、刷新、取消、重试和结果校验
 - [ ] 字幕、封面和标题
 - [ ] 配音、图片转视频和过渡素材
 
@@ -213,8 +218,8 @@ AI 输出统一为 PNG/JPEG、H.264/AAC MP4、AAC/WAV、JSON/SRT，不让模型�
 
 - [ ] 稳定签名和应用商店发布
 - [ ] 导出性能、发热、电量和存储压力测试
-- [ ] 撤销/重做
-- [ ] 崩溃恢复
+- [x] 撤销/重做
+- [x] 草稿持久化与中断任务恢复
 - [ ] 隐私、费用和素材生命周期设置
 
 ## 验证矩阵
@@ -229,4 +234,3 @@ AI 输出统一为 PNG/JPEG、H.264/AAC MP4、AAC/WAV、JSON/SRT，不让模型�
 - 横竖屏、长视频、低存储、来电/锁屏和进程重启；
 - H.264/AAC 导出与主流系统播放器兼容性；
 - AI 网络中断、取消、超时、重复回调和结果损坏。
-
