@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -12,6 +13,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -20,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,10 +37,13 @@ import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.CompositionPlayer
+import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.material3.Player as Material3Player
 import com.dripai.yijian.editor.data.ProjectSnapshot
 import com.dripai.yijian.editor.media.CompositionFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
@@ -129,21 +135,36 @@ fun CompositionPreview(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val composition by produceState<androidx.media3.transformer.Composition?>(
+    val compositionResult by produceState<Result<androidx.media3.transformer.Composition>?>(
         initialValue = null,
         key1 = snapshot,
     ) {
-        value = runCatching {
-            withContext(Dispatchers.IO) { CompositionFactory(context).build(snapshot) }
-        }.getOrNull()
+        value = try {
+            Result.success(
+                withContext(Dispatchers.IO) { CompositionFactory(context).build(snapshot) },
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
     }
+    val composition = compositionResult?.getOrNull()
+    val preparationError = compositionResult?.exceptionOrNull()
     val player = remember { CompositionPlayer.Builder(context).build() }
     var error by remember { mutableStateOf<String?>(null) }
+    var playing by remember { mutableStateOf(false) }
+    var positionMs by remember(snapshot.project.id) { mutableLongStateOf(0L) }
+    var seeking by remember(snapshot.project.id) { mutableStateOf(false) }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(playbackError: PlaybackException) {
                 error = playbackError.message ?: "草稿预览失败"
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
             }
         }
         player.addListener(listener)
@@ -159,6 +180,12 @@ fun CompositionPreview(
             player.prepare()
         }
     }
+    LaunchedEffect(player, composition, seeking) {
+        while (composition != null) {
+            if (!seeking) positionMs = player.currentPosition.coerceAtLeast(0L)
+            delay(200)
+        }
+    }
 
     Column(modifier = modifier) {
         Box(
@@ -167,10 +194,17 @@ fun CompositionPreview(
                 .weight(1f),
             contentAlignment = Alignment.Center,
         ) {
-            if (composition == null) {
-                Text("正在准备草稿预览")
-            } else {
-                Material3Player(player = player, modifier = Modifier.fillMaxSize())
+            when {
+                compositionResult == null -> Text("正在准备草稿预览")
+                preparationError != null -> Text(
+                    preparationError.message ?: "无法准备草稿预览",
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(12.dp),
+                )
+                composition != null -> PlayerSurface(
+                    player = player,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
         error?.let {
@@ -180,6 +214,33 @@ fun CompositionPreview(
                 modifier = Modifier.padding(12.dp),
             )
         }
+        if (composition != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(formatPreviewDuration(positionMs))
+                Slider(
+                    value = if (snapshot.durationMs > 0) {
+                        (positionMs.toFloat() / snapshot.durationMs).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    },
+                    onValueChange = { progress ->
+                        seeking = true
+                        positionMs = (snapshot.durationMs * progress).toLong()
+                    },
+                    onValueChangeFinished = {
+                        player.seekTo(positionMs.coerceIn(0L, snapshot.durationMs))
+                        seeking = false
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                Text(formatPreviewDuration(snapshot.durationMs))
+            }
+        }
         Button(
             onClick = { if (player.isPlaying) player.pause() else player.play() },
             enabled = composition != null && error == null,
@@ -187,7 +248,12 @@ fun CompositionPreview(
                 .fillMaxWidth()
                 .padding(12.dp),
         ) {
-            Text(if (player.isPlaying) "暂停预览" else "播放预览")
+            Text(if (playing) "暂停预览" else "播放预览")
         }
     }
+}
+
+private fun formatPreviewDuration(durationMs: Long): String {
+    val totalSeconds = durationMs.coerceAtLeast(0L) / 1_000
+    return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }

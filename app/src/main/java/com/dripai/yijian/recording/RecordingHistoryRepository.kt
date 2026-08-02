@@ -16,6 +16,7 @@ import com.dripai.yijian.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToLong
 
 data class RecordingItem(
     val uri: Uri,
@@ -35,6 +36,7 @@ data class RecordingDetails(
     val width: Int,
     val height: Int,
     val totalFrames: Long,
+    val frameCountEstimated: Boolean,
     val averageFrameRate: Double?,
     val containerFormat: String,
     val videoFormat: String,
@@ -192,16 +194,6 @@ class RecordingHistoryRepository(
 
             check(videoTrack >= 0 && videoFormat != null) { "录像中没有可识别的视频轨道" }
             val format = checkNotNull(videoFormat)
-            extractor.selectTrack(videoTrack)
-
-            var totalFrames = 0L
-            while (extractor.sampleTrackIndex >= 0) {
-                totalFrames++
-                if (!extractor.advance()) {
-                    break
-                }
-            }
-
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
                 format.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(0)
             } else {
@@ -219,6 +211,7 @@ class RecordingHistoryRepository(
             } else {
                 encodedWidth to encodedHeight
             }
+            val (totalFrames, frameCountEstimated) = readFrameCount(recording.uri, format, durationUs)
             val averageFrameRate = if (durationUs > 0 && totalFrames > 0) {
                 totalFrames * 1_000_000.0 / durationUs
             } else {
@@ -233,6 +226,7 @@ class RecordingHistoryRepository(
                 width = width,
                 height = height,
                 totalFrames = totalFrames,
+                frameCountEstimated = frameCountEstimated,
                 averageFrameRate = averageFrameRate,
                 containerFormat = "MP4",
                 videoFormat = friendlyMediaFormat(
@@ -242,6 +236,33 @@ class RecordingHistoryRepository(
             )
         } finally {
             extractor.release()
+        }
+    }
+
+    private fun readFrameCount(uri: Uri, format: MediaFormat, durationUs: Long): Pair<Long, Boolean> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                val count = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT,
+                )?.toLongOrNull()?.coerceAtLeast(0) ?: 0
+                if (count > 0) return count to false
+            } catch (_: RuntimeException) {
+                // 元数据不可用时使用容器声明帧率估算，不逐帧扫描长视频。
+            } finally {
+                retriever.release()
+            }
+        }
+        val declaredFrameRate = if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+            format.getInteger(MediaFormat.KEY_FRAME_RATE).coerceAtLeast(0)
+        } else {
+            0
+        }
+        return if (durationUs > 0 && declaredFrameRate > 0) {
+            (durationUs / 1_000_000.0 * declaredFrameRate).roundToLong().coerceAtLeast(0) to true
+        } else {
+            0L to true
         }
     }
 

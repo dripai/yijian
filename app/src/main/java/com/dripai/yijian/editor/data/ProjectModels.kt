@@ -14,6 +14,7 @@ enum class AssetSource {
     CameraVideo,
     Imported,
     DerivedFrame,
+    GeneratedTitleCard,
     AiGenerated,
     Exported,
 }
@@ -21,6 +22,19 @@ enum class AssetSource {
 enum class OverlayKind {
     Text,
     Image,
+}
+
+enum class ClipRole {
+    Intro,
+    Content,
+    Outro,
+}
+
+enum class OverlayAnimation {
+    None,
+    Fade,
+    Zoom,
+    SlideUp,
 }
 
 data class TimelineClip(

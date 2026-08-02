@@ -898,9 +898,12 @@ private fun RecordingDetailsSheet(
                     "不可用"
                 },
             )
-            DetailRow("总帧数", details.totalFrames.toString())
             DetailRow(
-                "平均帧率",
+                if (details.frameCountEstimated) "估算帧数" else "总帧数",
+                details.totalFrames.toString(),
+            )
+            DetailRow(
+                if (details.frameCountEstimated) "参考帧率" else "平均帧率",
                 details.averageFrameRate?.let {
                     String.format(Locale.ROOT, "%.2f FPS", it)
                 } ?: "不可用",

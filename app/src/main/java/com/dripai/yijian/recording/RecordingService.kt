@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
@@ -132,9 +133,11 @@ class RecordingService : Service(), ScreenRecorder.Callbacks {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(
-                android.R.drawable.ic_media_pause,
-                getString(R.string.recording_notification_stop),
-                stopIntent,
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_media_pause),
+                    getString(R.string.recording_notification_stop),
+                    stopIntent,
+                ).build(),
             )
             .build()
     }

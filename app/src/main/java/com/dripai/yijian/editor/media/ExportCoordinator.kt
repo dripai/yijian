@@ -22,6 +22,7 @@ import androidx.media3.transformer.Transformer
 import com.dripai.yijian.BuildConfig
 import com.dripai.yijian.editor.data.ExportJobEntity
 import com.dripai.yijian.editor.data.ProjectRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,6 +42,7 @@ import java.util.UUID
 data class ExportUiState(
     val projectId: String? = null,
     val running: Boolean = false,
+    val cancellable: Boolean = false,
     val progress: Int = 0,
     val message: String = "",
     val outputUri: String? = null,
@@ -51,12 +53,14 @@ class ExportCoordinator(
     private val context: Context,
     private val projects: ProjectRepository,
     private val compositionFactory: CompositionFactory = CompositionFactory(context),
+    private val startupBarrier: suspend () -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(ExportUiState())
     val state: StateFlow<ExportUiState> = mutableState.asStateFlow()
 
     private var transformer: Transformer? = null
+    private var workJob: Job? = null
     private var progressJob: Job? = null
     private var activeJob: ExportJobEntity? = null
     private var activeTempFile: File? = null
@@ -69,24 +73,33 @@ class ExportCoordinator(
     }
 
     fun start(projectId: String) {
-        check(transformer == null) { "已有导出任务正在运行" }
-        scope.launch {
-            val now = System.currentTimeMillis()
-            val job = ExportJobEntity(
-                id = UUID.randomUUID().toString(),
-                projectId = projectId,
-                status = "QUEUED",
-                progress = 0,
-                outputUri = null,
-                thumbnailUri = null,
-                error = null,
-                createdAtMs = now,
-                updatedAtMs = now,
-            )
-            activeJob = job
-            projects.jobs().upsertExport(job)
-            mutableState.value = ExportUiState(projectId, running = true, message = "正在准备导出")
+        require(projectId.isNotBlank()) { "草稿 ID 不能为空" }
+        check(activeJob == null && transformer == null && workJob?.isActive != true) {
+            "已有导出任务正在运行"
+        }
+        val now = System.currentTimeMillis()
+        val job = ExportJobEntity(
+            id = UUID.randomUUID().toString(),
+            projectId = projectId,
+            status = "QUEUED",
+            progress = 0,
+            outputUri = null,
+            thumbnailUri = null,
+            error = null,
+            createdAtMs = now,
+            updatedAtMs = now,
+        )
+        activeJob = job
+        mutableState.value = ExportUiState(
+            projectId = projectId,
+            running = true,
+            cancellable = true,
+            message = "正在准备导出",
+        )
+        workJob = scope.launch {
             try {
+                startupBarrier()
+                projects.jobs().upsertExport(job)
                 val composition = withContext(Dispatchers.IO) {
                     compositionFactory.build(projects.loadProject(projectId))
                 }
@@ -97,15 +110,22 @@ class ExportCoordinator(
                 val runningJob = job.copy(status = "RUNNING", updatedAtMs = System.currentTimeMillis())
                 activeJob = runningJob
                 projects.jobs().upsertExport(runningJob)
-                startTransformer(composition, tempFile)
+                startTransformer(runningJob, composition, tempFile)
+            } catch (_: CancellationException) {
+                // cancel() 已同步清理状态并持久化取消结果。
             } catch (error: Exception) {
-                fail(error.message ?: "无法启动导出")
+                fail(job.id, error.message ?: "无法启动导出")
+            } finally {
+                if (activeJob?.status != "PUBLISHING") workJob = null
             }
         }
     }
 
     fun cancel() {
         val current = activeJob ?: return
+        if (!mutableState.value.cancellable) return
+        workJob?.cancel()
+        workJob = null
         transformer?.cancel()
         transformer = null
         progressJob?.cancel()
@@ -125,7 +145,11 @@ class ExportCoordinator(
         }
     }
 
-    private fun startTransformer(composition: Composition, tempFile: File) {
+    private fun startTransformer(
+        job: ExportJobEntity,
+        composition: Composition,
+        tempFile: File,
+    ) {
         fallbackMessage = null
         val instance = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -137,15 +161,20 @@ class ExportCoordinator(
                         originalTransformationRequest: TransformationRequest,
                         fallbackTransformationRequest: TransformationRequest,
                     ) {
+                        if (activeJob?.id != job.id) return
                         fallbackMessage = "设备不支持全部请求参数，已明确采用系统兼容编码参数"
                         mutableState.value = mutableState.value.copy(message = checkNotNull(fallbackMessage))
                     }
 
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (activeJob?.id != job.id) {
+                            tempFile.delete()
+                            return
+                        }
                         transformer = null
                         progressJob?.cancel()
                         progressJob = null
-                        publishCompletedExport(tempFile)
+                        publishCompletedExport(job.id, tempFile)
                     }
 
                     override fun onError(
@@ -153,11 +182,15 @@ class ExportCoordinator(
                         exportResult: ExportResult,
                         exportException: ExportException,
                     ) {
+                        if (activeJob?.id != job.id) {
+                            tempFile.delete()
+                            return
+                        }
                         transformer = null
                         progressJob?.cancel()
                         progressJob = null
                         tempFile.delete()
-                        fail(exportException.message ?: "Media3 导出失败")
+                        fail(job.id, exportException.message ?: "Media3 导出失败")
                     }
                 },
             )
@@ -176,7 +209,15 @@ class ExportCoordinator(
                     activeJob?.let { job ->
                         val updated = job.copy(progress = progress, updatedAtMs = System.currentTimeMillis())
                         activeJob = updated
-                        scope.launch(Dispatchers.IO) { projects.jobs().upsertExport(updated) }
+                        try {
+                            projects.jobs().upsertExport(updated)
+                        } catch (error: Exception) {
+                            instance.cancel()
+                            transformer = null
+                            tempFile.delete()
+                            fail(job.id, error.message ?: "无法保存导出进度")
+                            return@launch
+                        }
                     }
                 }
                 delay(500)
@@ -184,15 +225,26 @@ class ExportCoordinator(
         }
     }
 
-    private fun publishCompletedExport(tempFile: File) {
-        scope.launch {
-            val current = checkNotNull(activeJob)
-            val publishing = current.copy(status = "PUBLISHING", progress = 100, updatedAtMs = System.currentTimeMillis())
-            activeJob = publishing
-            projects.jobs().upsertExport(publishing)
-            mutableState.value = mutableState.value.copy(progress = 100, message = "正在发布视频和缩略图")
+    private fun publishCompletedExport(jobId: String, tempFile: File) {
+        val current = activeJob?.takeIf { it.id == jobId } ?: run {
+            tempFile.delete()
+            return
+        }
+        val publishing = current.copy(
+            status = "PUBLISHING",
+            progress = 100,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        activeJob = publishing
+        mutableState.value = mutableState.value.copy(
+            cancellable = false,
+            progress = 100,
+            message = "正在发布视频和缩略图，此阶段不能取消",
+        )
+        workJob = scope.launch {
             var published: PublishedExport? = null
             try {
+                projects.jobs().upsertExport(publishing)
                 published = withContext(Dispatchers.IO) { publishAtomically(tempFile) }
                 val completed = publishing.copy(
                     status = "COMPLETED",
@@ -218,15 +270,16 @@ class ExportCoordinator(
                 published?.let { output ->
                     withContext(Dispatchers.IO) { runCatching { discardPublishedExport(output) } }
                 }
-                fail(error.message ?: "发布导出文件失败")
+                fail(jobId, error.message ?: "发布导出文件失败")
             } finally {
                 tempFile.delete()
+                workJob = null
             }
         }
     }
 
-    private fun fail(message: String) {
-        val current = activeJob
+    private fun fail(jobId: String, message: String) {
+        val current = activeJob?.takeIf { it.id == jobId } ?: return
         transformer = null
         progressJob?.cancel()
         progressJob = null
@@ -234,16 +287,14 @@ class ExportCoordinator(
         activeTempFile = null
         activeJob = null
         mutableState.value = ExportUiState(message = message)
-        if (current != null) {
-            scope.launch(Dispatchers.IO) {
-                projects.jobs().upsertExport(
-                    current.copy(
-                        status = "FAILED",
-                        error = message,
-                        updatedAtMs = System.currentTimeMillis(),
-                    ),
-                )
-            }
+        scope.launch(Dispatchers.IO) {
+            projects.jobs().upsertExport(
+                current.copy(
+                    status = "FAILED",
+                    error = message,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
         }
     }
 

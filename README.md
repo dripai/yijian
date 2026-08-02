@@ -17,6 +17,7 @@
 - 系统照片选择器和文档选择器导入视频、图片和音频；
 - Room 素材库、非破坏性草稿、主视频轨/背景音轨和任务状态；
 - 片段裁剪、排序、删除、首尾静止帧、文字/图片覆盖与撤销/重做；
+- 开场/结尾固定片段、标题编辑、1–5 秒时长和淡入/缩放/滑入动画模板；
 - 使用同一份 Media3 `Composition` 进行草稿预览和 Transformer MP4 导出；
 - 导出先写临时文件，校验后通过 `MediaStore IS_PENDING` 原子发布视频和缩略图；
 - 后端无关的 AI 异步任务协议，以及提交、刷新、取消、重试和结果素材校验。
@@ -71,6 +72,17 @@ Artifacts 下载 `yijian-android-debug`；单元测试和 Lint 报告位于
 版本号统一维护在 `gradle.properties` 的 `yijianVersion`。发布标签必须严格匹配
 `v<yijianVersion>`。
 
+## 当前稳定性约束
+
+- 每个应用进程只维护一个导出协调器；页面重建不会重复创建导出任务；
+- 导出准备和编码阶段可以取消，进入 MediaStore 发布阶段后不可取消，避免留下半成品；
+- 同一时间只允许一项时间线修改，撤销/重做仅在数据库更新成功后改变历史栈；
+- 批量素材导入统一登记到 Room；任一文件失败时回滚本批数据库写入并清理已复制文件；
+- CameraX 页面退出后不再接受延迟到达的 Provider 绑定结果；
+- 草稿预览准备失败会显示明确错误；长视频详情优先读取帧数元数据，不再逐帧扫描。
+- 草稿预览只显示 `CompositionPlayer` 支持的播放和进度控件，避免调用不支持的重复模式；
+- 图片使用 `BitmapFactory` 读取尺寸，避免把 PNG/JPEG 交给视频元数据解析器。
+
 ## 发布说明
 
 当前 GitHub Release 工作流生成带 `-test.apk` 后缀的测试包，使用每次运行临时创建
@@ -79,8 +91,10 @@ Artifacts 下载 `yijian-android-debug`；单元测试和 Lint 报告位于
 正式分发前必须建立稳定的 upload key / app signing key，并增加 AAB 发布流程。私钥
 不得写入仓库，应通过 GitHub Secrets 或应用商店签名服务注入。
 
-CameraX、播放器和编辑导出本轮只完成了编译与 JVM 单元测试验证，尚未在真实设备上
-验证摄像头、硬件编码、横竖屏、长视频导出和不同 Android 版本的存储行为。
+MuMu 5.30.2（Android API 32）已验证覆盖安装、Room v1→v2 迁移、图片导入、开场/结尾
+动画预览，以及 7 秒 H.264/AAC MP4 导出和 MediaStore 发布。该 MuMu 实例处理视频输入
+时会在 Media3 OpenGL 帧管线返回 `GL_INVALID_OPERATION`，因此视频草稿预览/导出、
+CameraX、硬件编码、横竖屏和长视频仍必须在真实设备验证。
 
 ## 项目文档
 

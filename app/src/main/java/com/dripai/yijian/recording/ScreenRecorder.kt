@@ -490,7 +490,9 @@ private class RecordingOutput private constructor(
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
             }
-            context.contentResolver.update(uri, values, null, null)
+            check(context.contentResolver.update(uri, values, null, null) == 1) {
+                "无法发布系统录像记录"
+            }
         } else if (scanPath != null) {
             MediaScannerConnection.scanFile(
                 context,

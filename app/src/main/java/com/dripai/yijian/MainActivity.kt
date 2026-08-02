@@ -16,30 +16,18 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.lifecycleScope
-import com.dripai.yijian.editor.data.ProjectRepository
-import com.dripai.yijian.editor.media.ExportCoordinator
 import com.dripai.yijian.recording.AudioMode
 import com.dripai.yijian.recording.RecordingConfig
-import com.dripai.yijian.recording.RecordingHistoryRepository
 import com.dripai.yijian.recording.RecordingItem
 import com.dripai.yijian.recording.RecordingService
 import com.dripai.yijian.recording.RecordingStateStore
 import com.dripai.yijian.ui.YiJianApp
 import com.dripai.yijian.ui.theme.YiJianTheme
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var pendingConfig: RecordingConfig? = null
-    private val historyRepository by lazy {
-        RecordingHistoryRepository(applicationContext)
-    }
-    private val projectRepository by lazy {
-        ProjectRepository(applicationContext)
-    }
-    private val exportCoordinator by lazy {
-        ExportCoordinator(applicationContext, projectRepository)
-    }
+    private val services: YiJianApplication
+        get() = application as YiJianApplication
 
     private val audioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -89,24 +77,20 @@ class MainActivity : ComponentActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        lifecycleScope.launch {
-            projectRepository.recoverInterruptedJobs()
-        }
-
         setContent {
             YiJianTheme {
                 YiJianApp(
                     state = RecordingStateStore.state,
                     onStart = ::requestRecording,
                     onStop = { RecordingService.stop(this) },
-                    onLoadRecordings = historyRepository::load,
-                    onRenameRecording = historyRepository::rename,
-                    onDeleteRecording = historyRepository::delete,
-                    onLoadRecordingDetails = historyRepository::loadDetails,
+                    onLoadRecordings = services.recordingHistory::load,
+                    onRenameRecording = services.recordingHistory::rename,
+                    onDeleteRecording = services.recordingHistory::delete,
+                    onLoadRecordingDetails = services.recordingHistory::loadDetails,
                     canOpenExternalRecording = ::canOpenRecording,
                     onOpenExternalRecording = ::openRecording,
-                    projects = projectRepository,
-                    exporter = exportCoordinator,
+                    projects = services.projects,
+                    exporter = services.exporter,
                     onFullscreenChanged = ::setPlayerFullscreen,
                 )
             }

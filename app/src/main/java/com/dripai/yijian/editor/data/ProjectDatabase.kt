@@ -14,6 +14,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Entity(tableName = "projects")
 data class ProjectEntity(
@@ -72,6 +74,7 @@ data class ClipEntity(
     val sourceStartMs: Long,
     val durationMs: Long,
     val volume: Float,
+    val role: String = ClipRole.Content.name,
 )
 
 @Entity(
@@ -94,6 +97,8 @@ data class OverlayEntity(
     val startMs: Long,
     val durationMs: Long,
     val zIndex: Int,
+    val anchorClipId: String? = null,
+    val animation: String = OverlayAnimation.None.name,
 )
 
 @Entity(
@@ -271,7 +276,7 @@ interface JobDao {
         ExportJobEntity::class,
         AiJobEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class ProjectDatabase : RoomDatabase() {
@@ -289,7 +294,24 @@ abstract class ProjectDatabase : RoomDatabase() {
                 context.applicationContext,
                 ProjectDatabase::class.java,
                 "yijian-projects.db",
-            ).build().also { instance = it }
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
+                .also { instance = it }
+        }
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE clips ADD COLUMN role TEXT NOT NULL DEFAULT 'Content'",
+                )
+                db.execSQL(
+                    "ALTER TABLE overlays ADD COLUMN anchorClipId TEXT DEFAULT NULL",
+                )
+                db.execSQL(
+                    "ALTER TABLE overlays ADD COLUMN animation TEXT NOT NULL DEFAULT 'None'",
+                )
+            }
         }
     }
 }

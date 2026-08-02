@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -29,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dripai.yijian.editor.data.AssetEntity
 import com.dripai.yijian.editor.data.AssetKind
+import com.dripai.yijian.editor.data.ClipRole
+import com.dripai.yijian.editor.data.OverlayAnimation
 import com.dripai.yijian.editor.data.OverlayEntity
 import com.dripai.yijian.editor.data.OverlayKind
 import com.dripai.yijian.editor.data.ProjectListItem
@@ -264,13 +268,18 @@ fun EditorScreen(
     var error by remember(projectId) { mutableStateOf<String?>(null) }
     var trimTarget by remember { mutableStateOf<TimelineClip?>(null) }
     var addTextDialog by remember { mutableStateOf(false) }
+    var addContentDialog by remember { mutableStateOf(false) }
+    var titleCardRole by remember { mutableStateOf<ClipRole?>(null) }
+    var mutating by remember(projectId) { mutableStateOf(false) }
     val undoStack = remember(projectId) { mutableStateListOf<ProjectSnapshot>() }
     val redoStack = remember(projectId) { mutableStateListOf<ProjectSnapshot>() }
     val exportState by exporter.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     fun mutate(action: suspend () -> Unit) {
+        if (mutating || exportState.running) return
         val before = snapshot ?: return
+        mutating = true
         scope.launch {
             try {
                 action()
@@ -279,6 +288,24 @@ fun EditorScreen(
                 reloadVersion++
             } catch (exception: Exception) {
                 error = exception.message ?: "编辑操作失败"
+            } finally {
+                mutating = false
+            }
+        }
+    }
+
+    fun restore(target: ProjectSnapshot, onSuccess: () -> Unit) {
+        if (mutating || exportState.running) return
+        mutating = true
+        scope.launch {
+            try {
+                repository.replaceTimeline(target)
+                onSuccess()
+                reloadVersion++
+            } catch (exception: Exception) {
+                error = exception.message ?: "无法恢复时间线"
+            } finally {
+                mutating = false
             }
         }
     }
@@ -337,6 +364,7 @@ fun EditorScreen(
         return
     }
     val current = checkNotNull(snapshot)
+    val editorEnabled = !mutating && !exportState.running
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -354,25 +382,23 @@ fun EditorScreen(
             )
             TextButton(
                 onClick = {
-                    val target = undoStack.removeLastOrNull() ?: return@TextButton
-                    redoStack += current
-                    scope.launch {
-                        repository.replaceTimeline(target)
-                        reloadVersion++
+                    val target = undoStack.lastOrNull() ?: return@TextButton
+                    restore(target) {
+                        undoStack.removeAt(undoStack.lastIndex)
+                        redoStack += current
                     }
                 },
-                enabled = undoStack.isNotEmpty() && !exportState.running,
+                enabled = undoStack.isNotEmpty() && editorEnabled,
             ) { Text("撤销") }
             TextButton(
                 onClick = {
-                    val target = redoStack.removeLastOrNull() ?: return@TextButton
-                    undoStack += current
-                    scope.launch {
-                        repository.replaceTimeline(target)
-                        reloadVersion++
+                    val target = redoStack.lastOrNull() ?: return@TextButton
+                    restore(target) {
+                        redoStack.removeAt(redoStack.lastIndex)
+                        undoStack += current
                     }
                 },
-                enabled = redoStack.isNotEmpty() && !exportState.running,
+                enabled = redoStack.isNotEmpty() && editorEnabled,
             ) { Text("重做") }
         }
         CompositionPreview(
@@ -397,38 +423,24 @@ fun EditorScreen(
                 }
             }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            addMediaPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("添加片段") }
-                    OutlinedButton(onClick = { addTextDialog = true }, modifier = Modifier.weight(1f)) {
-                        Text("文字覆盖")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            imageOverlayPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("图片覆盖") }
-                }
-                OutlinedButton(
-                    onClick = { addAudioPicker.launch(arrayOf("audio/*")) },
+                Button(
+                    onClick = { addContentDialog = true },
+                    enabled = editorEnabled,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("添加背景音乐") }
+                ) { Text("＋ 添加内容") }
             }
             item { Text("时间线 · ${formatShortDuration(current.durationMs)}", fontWeight = FontWeight.SemiBold) }
             items(current.clips, key = { it.entity.id }) { clip ->
+                val clipIndex = current.clips.indexOfFirst { it.entity.id == clip.entity.id }
+                val previousIsContent = current.clips.getOrNull(clipIndex - 1)
+                    ?.entity?.role == ClipRole.Content.name
+                val nextIsContent = current.clips.getOrNull(clipIndex + 1)
+                    ?.entity?.role == ClipRole.Content.name
                 ClipCard(
                     clip = clip,
-                    canMoveUp = clip.entity.sortOrder > 0,
-                    canMoveDown = clip.entity.sortOrder < current.clips.lastIndex,
+                    enabled = editorEnabled,
+                    canMoveUp = clip.entity.role == ClipRole.Content.name && previousIsContent,
+                    canMoveDown = clip.entity.role == ClipRole.Content.name && nextIsContent,
                     onMoveUp = { mutate { repository.moveClip(projectId, clip.entity.id, -1) } },
                     onMoveDown = { mutate { repository.moveClip(projectId, clip.entity.id, 1) } },
                     onTrim = { trimTarget = clip },
@@ -446,6 +458,7 @@ fun EditorScreen(
                 items(current.audioClips, key = { it.entity.id }) { clip ->
                     ClipCard(
                         clip = clip,
+                        enabled = editorEnabled,
                         canMoveUp = clip.entity.sortOrder > 0,
                         canMoveDown = clip.entity.sortOrder < current.audioClips.lastIndex,
                         onMoveUp = { mutate { repository.moveClip(projectId, clip.entity.id, -1) } },
@@ -460,13 +473,22 @@ fun EditorScreen(
             if (current.overlays.isNotEmpty()) {
                 item { Text("覆盖层", fontWeight = FontWeight.SemiBold) }
                 items(current.overlays, key = OverlayEntity::id) { overlay ->
+                    val anchoredRole = current.clips.firstOrNull {
+                        it.entity.id == overlay.anchorClipId
+                    }?.entity?.role?.let { value ->
+                        ClipRole.entries.firstOrNull { it.name == value }
+                    }
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                if (overlay.kind == OverlayKind.Text.name) {
+                                if (anchoredRole == ClipRole.Intro) {
+                                    "开场标题：${overlay.content}"
+                                } else if (anchoredRole == ClipRole.Outro) {
+                                    "结尾标题：${overlay.content}"
+                                } else if (overlay.kind == OverlayKind.Text.name) {
                                     "文字：${overlay.content}"
                                 } else {
                                     "图片覆盖 · ${formatShortDuration(overlay.durationMs)}"
@@ -476,8 +498,15 @@ fun EditorScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             TextButton(
-                                onClick = { mutate { repository.removeOverlay(projectId, overlay.id) } },
-                            ) { Text("移除") }
+                                onClick = {
+                                    if (anchoredRole == ClipRole.Intro || anchoredRole == ClipRole.Outro) {
+                                        titleCardRole = anchoredRole
+                                    } else {
+                                        mutate { repository.removeOverlay(projectId, overlay.id) }
+                                    }
+                                },
+                                enabled = editorEnabled,
+                            ) { Text(if (anchoredRole == null) "移除" else "编辑") }
                         }
                     }
                 }
@@ -486,11 +515,16 @@ fun EditorScreen(
                 Spacer(Modifier.height(4.dp))
                 if (exportState.running && exportState.projectId == projectId) {
                     Text("${exportState.message} · ${exportState.progress}%")
-                    Button(onClick = exporter::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消导出") }
+                    Button(
+                        onClick = exporter::cancel,
+                        enabled = exportState.cancellable,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("取消导出") }
                 } else {
                     exportState.message.takeIf(String::isNotBlank)?.let { Text(it) }
                     Button(
                         onClick = { runCatching { exporter.start(projectId) }.onFailure { error = it.message } },
+                        enabled = !mutating && !exportState.running,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("导出 H.264 / AAC MP4") }
                 }
@@ -519,11 +553,56 @@ fun EditorScreen(
             },
         )
     }
+    if (addContentDialog) {
+        AddContentDialog(
+            hasIntro = current.clips.any { it.entity.role == ClipRole.Intro.name },
+            hasOutro = current.clips.any { it.entity.role == ClipRole.Outro.name },
+            onDismiss = { addContentDialog = false },
+            onSelect = { action ->
+                addContentDialog = false
+                when (action) {
+                    AddContentAction.Media -> addMediaPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                    )
+                    AddContentAction.Text -> addTextDialog = true
+                    AddContentAction.ImageOverlay -> imageOverlayPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                    AddContentAction.Audio -> addAudioPicker.launch(arrayOf("audio/*"))
+                    AddContentAction.Intro -> titleCardRole = ClipRole.Intro
+                    AddContentAction.Outro -> titleCardRole = ClipRole.Outro
+                }
+            },
+        )
+    }
+    titleCardRole?.let { role ->
+        val existingClip = current.clips.firstOrNull { it.entity.role == role.name }
+        val existingOverlay = current.overlays.firstOrNull {
+            it.anchorClipId == existingClip?.entity?.id
+        }
+        TitleCardDialog(
+            role = role,
+            initialTitle = existingOverlay?.content,
+            initialDurationMs = existingClip?.entity?.durationMs,
+            initialAnimation = existingOverlay?.animation?.let { value ->
+                OverlayAnimation.entries.firstOrNull { it.name == value }
+            },
+            projectName = current.project.name,
+            onDismiss = { titleCardRole = null },
+            onConfirm = { title, animation, durationMs ->
+                titleCardRole = null
+                mutate {
+                    repository.setTitleCard(projectId, role, title, animation, durationMs)
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun ClipCard(
     clip: TimelineClip,
+    enabled: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onMoveUp: () -> Unit,
@@ -533,6 +612,11 @@ private fun ClipCard(
     onStillEnd: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val roleLabel = when (clip.entity.role) {
+        ClipRole.Intro.name -> "开场"
+        ClipRole.Outro.name -> "结尾"
+        else -> null
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -546,26 +630,40 @@ private fun ClipCard(
                 )
             }
             Text(
-                "${assetKindLabel(clip.asset.kind)} · 起点 ${clip.entity.sourceStartMs} ms · ${formatShortDuration(clip.entity.durationMs)}",
+                listOfNotNull(
+                    roleLabel,
+                    assetKindLabel(clip.asset.kind),
+                    "起点 ${clip.entity.sourceStartMs} ms",
+                    formatShortDuration(clip.entity.durationMs),
+                ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onMoveUp, enabled = canMoveUp) { Text("前移") }
-                TextButton(onClick = onMoveDown, enabled = canMoveDown) { Text("后移") }
-                TextButton(onClick = onTrim) { Text(if (clip.asset.kind == AssetKind.Image.name) "时长" else "裁剪") }
+                TextButton(onClick = onMoveUp, enabled = enabled && canMoveUp) { Text("前移") }
+                TextButton(onClick = onMoveDown, enabled = enabled && canMoveDown) { Text("后移") }
+                TextButton(
+                    onClick = onTrim,
+                    enabled = enabled && clip.entity.role == ClipRole.Content.name,
+                ) {
+                    Text(if (clip.asset.kind == AssetKind.Image.name) "时长" else "裁剪")
+                }
             }
             if (clip.asset.kind == AssetKind.Video.name) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onStillStart) { Text("插入首帧") }
-                    TextButton(onClick = onStillEnd) { Text("插入尾帧") }
+                    TextButton(onClick = onStillStart, enabled = enabled) { Text("插入首帧") }
+                    TextButton(onClick = onStillEnd, enabled = enabled) { Text("插入尾帧") }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDelete) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = onDelete, enabled = enabled) {
+                        Text("删除", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             } else {
                 Row {
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDelete) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = onDelete, enabled = enabled) {
+                        Text("删除", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
@@ -646,6 +744,125 @@ private fun TextOverlayDialog(
                     if (validation == null) onConfirm(text, checkNotNull(startMs), checkNotNull(durationMs))
                 },
             ) { Text("添加") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+private enum class AddContentAction {
+    Media,
+    Text,
+    ImageOverlay,
+    Audio,
+    Intro,
+    Outro,
+}
+
+@Composable
+private fun AddContentDialog(
+    hasIntro: Boolean,
+    hasOutro: Boolean,
+    onDismiss: () -> Unit,
+    onSelect: (AddContentAction) -> Unit,
+) {
+    val actions = listOf(
+        AddContentAction.Media to "视频或图片片段",
+        AddContentAction.Text to "文字",
+        AddContentAction.ImageOverlay to "图片覆盖",
+        AddContentAction.Audio to "背景音乐",
+        AddContentAction.Intro to
+            if (hasIntro) "编辑开场" else "开场",
+        AddContentAction.Outro to
+            if (hasOutro) "编辑结尾" else "结尾",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("添加内容") },
+        text = {
+            Column {
+                actions.forEachIndexed { index, (action, title) ->
+                    ListItem(
+                        headlineContent = { Text(title) },
+                        modifier = Modifier.clickable { onSelect(action) },
+                    )
+                    if (index < actions.lastIndex) HorizontalDivider()
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun TitleCardDialog(
+    role: ClipRole,
+    initialTitle: String?,
+    initialDurationMs: Long?,
+    initialAnimation: OverlayAnimation?,
+    projectName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String, OverlayAnimation, Long) -> Unit,
+) {
+    val defaultTitle = if (role == ClipRole.Intro) projectName else "感谢观看"
+    var title by remember(role, initialTitle) { mutableStateOf(initialTitle ?: defaultTitle) }
+    var duration by remember(role, initialDurationMs) {
+        mutableStateOf((initialDurationMs ?: 2_000L).toString())
+    }
+    var animation by remember(role, initialAnimation) {
+        mutableStateOf(initialAnimation ?: OverlayAnimation.Fade)
+    }
+    var validation by remember(role) { mutableStateOf<String?>(null) }
+    val roleLabel = if (role == ClipRole.Intro) "开场" else "结尾"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("设置$roleLabel") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("标题") },
+                    singleLine = true,
+                )
+                Text("动画模板", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(
+                        OverlayAnimation.Fade to "淡入",
+                        OverlayAnimation.Zoom to "缩放",
+                        OverlayAnimation.SlideUp to "滑入",
+                    ).forEach { (candidate, label) ->
+                        TextButton(onClick = { animation = candidate }) {
+                            Text(if (animation == candidate) "✓ $label" else label)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = duration,
+                    onValueChange = { duration = it },
+                    label = { Text("时长（毫秒，1000–5000）") },
+                    singleLine = true,
+                )
+                Text(
+                    "动画只发生在${roleLabel}片段内部，和正片之间使用稳定硬切。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                validation?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val durationMs = duration.toLongOrNull()
+                    validation = when {
+                        title.isBlank() -> "标题不能为空"
+                        durationMs == null || durationMs !in 1_000L..5_000L -> "时长必须在 1000 到 5000 毫秒之间"
+                        else -> null
+                    }
+                    if (validation == null) onConfirm(title, animation, checkNotNull(durationMs))
+                },
+            ) { Text(if (initialTitle == null) "添加" else "保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )

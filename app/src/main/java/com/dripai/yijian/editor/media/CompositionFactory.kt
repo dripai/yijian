@@ -11,9 +11,11 @@ import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
+import androidx.media3.common.OverlaySettings
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
@@ -22,6 +24,7 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import com.dripai.yijian.editor.data.AssetKind
 import com.dripai.yijian.editor.data.OverlayKind
+import com.dripai.yijian.editor.data.OverlayAnimation
 import com.dripai.yijian.editor.data.ProjectSnapshot
 
 @OptIn(UnstableApi::class)
@@ -102,6 +105,9 @@ class CompositionFactory(
                     text = overlay.content,
                     startUs = overlay.startMs * 1_000,
                     endUs = (overlay.startMs + overlay.durationMs) * 1_000,
+                    animation = OverlayAnimation.entries.firstOrNull {
+                        it.name == overlay.animation
+                    } ?: error("不支持的文字动画：${overlay.animation}"),
                 )
                 OverlayKind.Image.name -> {
                     val asset = checkNotNull(snapshot.assetsById[overlay.content]) {
@@ -137,16 +143,41 @@ class CompositionFactory(
         text: String,
         private val startUs: Long,
         private val endUs: Long,
+        private val animation: OverlayAnimation,
     ) : TextOverlay() {
         private val visibleText = SpannableString(text).apply {
             setSpan(ForegroundColorSpan(Color.WHITE), 0, length, 0)
             setSpan(BackgroundColorSpan(0x99000000.toInt()), 0, length, 0)
             setSpan(AbsoluteSizeSpan(48, true), 0, length, 0)
         }
-        private val hiddenText = SpannableString("")
+        override fun getText(presentationTimeUs: Long): SpannableString = visibleText
 
-        override fun getText(presentationTimeUs: Long): SpannableString =
-            if (presentationTimeUs in startUs until endUs) visibleText else hiddenText
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+            if (presentationTimeUs !in startUs until endUs) {
+                return StaticOverlaySettings.Builder().setAlphaScale(0f).build()
+            }
+            if (animation == OverlayAnimation.None) {
+                return StaticOverlaySettings.Builder().build()
+            }
+            val durationUs = (endUs - startUs).coerceAtLeast(1L)
+            val progress = ((presentationTimeUs - startUs).toFloat() / durationUs).coerceIn(0f, 1f)
+            val enterProgress = (progress / ENTER_FRACTION).coerceIn(0f, 1f)
+            val exitProgress = ((1f - progress) / EXIT_FRACTION).coerceIn(0f, 1f)
+            val alpha = minOf(easeOutCubic(enterProgress), exitProgress)
+            val builder = StaticOverlaySettings.Builder().setAlphaScale(alpha)
+            when (animation) {
+                OverlayAnimation.None, OverlayAnimation.Fade -> Unit
+                OverlayAnimation.Zoom -> {
+                    val scale = 0.78f + 0.22f * easeOutCubic(enterProgress)
+                    builder.setScale(scale, scale)
+                }
+                OverlayAnimation.SlideUp -> {
+                    val y = -0.34f + 0.34f * easeOutCubic(enterProgress)
+                    builder.setBackgroundFrameAnchor(0f, y)
+                }
+            }
+            return builder.build()
+        }
     }
 
     private class TimedBitmapOverlay(
@@ -172,5 +203,12 @@ class CompositionFactory(
 
     companion object {
         private const val MAX_OVERLAY_EDGE = 1_024
+        private const val ENTER_FRACTION = 0.28f
+        private const val EXIT_FRACTION = 0.22f
+
+        private fun easeOutCubic(value: Float): Float {
+            val inverse = 1f - value
+            return 1f - inverse * inverse * inverse
+        }
     }
 }

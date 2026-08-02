@@ -116,12 +116,14 @@ fun CameraCaptureScreen(
             onDispose { }
         } else {
             binding = true
+            var disposed = false
             val future = ProcessCameraProvider.getInstance(context)
             val executor = ContextCompat.getMainExecutor(context)
             future.addListener(
                 {
                     try {
                         val provider = future.get()
+                        if (disposed) return@addListener
                         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
                         val preview = Preview.Builder().build().also {
                             it.surfaceProvider = previewView.surfaceProvider
@@ -146,11 +148,12 @@ fun CameraCaptureScreen(
                         videoCapture = video
                         binding = false
                         message = if (audioPermission) {
-                            "相机已就绪，录像优先使用 1080p，设备不支持时会显示实际结果"
+                            "相机已就绪，录像优先使用 1080p，设备不支持时自动选择兼容质量"
                         } else {
                             "相机已就绪；录像需要录音权限"
                         }
                     } catch (error: Exception) {
+                        if (disposed) return@addListener
                         imageCapture = null
                         videoCapture = null
                         binding = false
@@ -160,6 +163,7 @@ fun CameraCaptureScreen(
                 executor,
             )
             onDispose {
+                disposed = true
                 recording?.stop()
                 recording = null
                 if (future.isDone) runCatching { future.get().unbindAll() }
@@ -337,21 +341,26 @@ private fun takePhoto(
         )
         ImageCapture.OutputFileOptions.Builder(file).build()
     }
-    imageCapture.takePicture(
-        options,
-        ContextCompat.getMainExecutor(context),
-        object : ImageCapture.OnImageSavedCallback {
-            override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                val uri = result.savedUri?.takeIf { it != Uri.EMPTY } ?: output.uri
-                callback(Result.success(output.copy(uri = uri)))
-            }
+    try {
+        imageCapture.takePicture(
+            options,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                    val uri = result.savedUri?.takeIf { it != Uri.EMPTY } ?: output.uri
+                    callback(Result.success(output.copy(uri = uri)))
+                }
 
-            override fun onError(exception: ImageCaptureException) {
-                output.cleanup()
-                callback(Result.failure(exception))
-            }
-        },
-    )
+                override fun onError(exception: ImageCaptureException) {
+                    output.cleanup()
+                    callback(Result.failure(exception))
+                }
+            },
+        )
+    } catch (error: Exception) {
+        output.cleanup()
+        callback(Result.failure(error))
+    }
 }
 
 private fun startVideo(
@@ -389,9 +398,14 @@ private fun startVideo(
         )
         videoCapture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
     }
-    return pending
-        .withAudioEnabled()
-        .start(ContextCompat.getMainExecutor(context)) { event -> callback(event, output) }
+    return try {
+        pending
+            .withAudioEnabled()
+            .start(ContextCompat.getMainExecutor(context)) { event -> callback(event, output) }
+    } catch (error: Exception) {
+        output.cleanup()
+        throw error
+    }
 }
 
 private fun captureFile(context: Context, type: String, child: String, displayName: String): File {

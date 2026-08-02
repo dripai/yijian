@@ -2,9 +2,13 @@ package com.dripai.yijian.editor.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.room.withTransaction
@@ -31,7 +35,7 @@ class ProjectRepository(
     }
 
     suspend fun listAssets(): List<AssetEntity> = withContext(Dispatchers.IO) {
-        database.assets().list()
+        database.assets().list().filterNot { it.source == AssetSource.GeneratedTitleCard.name }
     }
 
     suspend fun loadProject(projectId: String): ProjectSnapshot = withContext(Dispatchers.IO) {
@@ -118,7 +122,27 @@ class ProjectRepository(
 
     suspend fun importAssets(uris: List<Uri>): List<ImportedAsset> = withContext(Dispatchers.IO) {
         require(uris.isNotEmpty()) { "没有选择任何素材" }
-        uris.map { sourceUri -> importAsset(sourceUri) }
+        val prepared = mutableListOf<PreparedImport>()
+        val resolved = mutableMapOf<String, ImportedAsset>()
+        try {
+            val results = uris.map { sourceUri ->
+                val key = sourceUri.toString()
+                resolved[key] ?: run {
+                    val imported = database.assets().getByUri(key)?.let {
+                        ImportedAsset(it, copiedIntoAppStorage = false)
+                    } ?: prepareImportedAsset(sourceUri).also(prepared::add).imported
+                    resolved[key] = imported
+                    imported
+                }
+            }
+            database.withTransaction {
+                prepared.forEach { database.assets().insert(it.imported.asset) }
+            }
+            results
+        } catch (error: Exception) {
+            prepared.forEach { it.file.delete() }
+            throw error
+        }
     }
 
     suspend fun createProject(assetIds: List<String>, requestedName: String? = null): String =
@@ -169,28 +193,128 @@ class ProjectRepository(
             val project = checkNotNull(database.projects().get(projectId)) { "草稿不存在或已被删除" }
             val existing = database.timeline().clips(projectId)
             val assets = database.assets().getByIds(assetIds).associateBy(AssetEntity::id)
-            var visualIndex = existing.count { it.trackType == TrackType.Main }
             var audioIndex = existing.count { it.trackType == TrackType.Audio }
-            val additions = assetIds.map { id ->
+            val visualAdditions = mutableListOf<ClipEntity>()
+            val audioAdditions = mutableListOf<ClipEntity>()
+            assetIds.forEach { id ->
                 val asset = checkNotNull(assets[id]) { "素材不存在或已被删除" }
                 when (asset.kind) {
-                    AssetKind.Audio.name -> createClip(
+                    AssetKind.Audio.name -> audioAdditions += createClip(
                         projectId,
                         asset,
                         audioIndex++,
                         TrackType.Audio,
                     )
-                    AssetKind.Video.name, AssetKind.Image.name -> createClip(
+                    AssetKind.Video.name, AssetKind.Image.name -> visualAdditions += createClip(
                         projectId,
                         asset,
-                        visualIndex++,
+                        0,
                         TrackType.Main,
                     )
                     else -> error("该素材不能直接加入时间线：${asset.displayName}")
                 }
             }
-            database.timeline().upsertClips(additions)
+            if (visualAdditions.isNotEmpty()) {
+                val mainClips = existing.filter { it.trackType == TrackType.Main }.toMutableList()
+                val outroIndex = mainClips.indexOfFirst { it.role == ClipRole.Outro.name }
+                    .let { if (it < 0) mainClips.size else it }
+                mainClips.addAll(outroIndex, visualAdditions)
+                database.timeline().clearTrack(projectId, TrackType.Main)
+                database.timeline().upsertClips(
+                    mainClips.mapIndexed { index, clip -> clip.copy(sortOrder = index) },
+                )
+                val addedDurationMs = visualAdditions.sumOf(ClipEntity::durationMs)
+                database.timeline().overlays(projectId)
+                    .filter { overlay ->
+                        mainClips.firstOrNull { it.id == overlay.anchorClipId }
+                            ?.role == ClipRole.Outro.name
+                    }
+                    .forEach { overlay ->
+                        database.timeline().upsertOverlay(
+                            overlay.copy(startMs = overlay.startMs + addedDurationMs),
+                        )
+                    }
+            }
+            if (audioAdditions.isNotEmpty()) database.timeline().upsertClips(audioAdditions)
             database.projects().update(project.copy(updatedAtMs = System.currentTimeMillis()))
+        }
+    }
+
+    suspend fun setTitleCard(
+        projectId: String,
+        role: ClipRole,
+        title: String,
+        animation: OverlayAnimation,
+        durationMs: Long,
+    ) = withContext(Dispatchers.IO) {
+        require(role == ClipRole.Intro || role == ClipRole.Outro) { "只能设置开场或结尾" }
+        val normalizedTitle = title.trim()
+        require(normalizedTitle.isNotEmpty()) { "标题不能为空" }
+        EditorRules.validateTitleCardDuration(durationMs)
+        require(animation != OverlayAnimation.None) { "请选择动画模板" }
+
+        val snapshot = loadProjectInternal(projectId)
+        val prepared = createTitleCardAsset(snapshot, role, animation)
+        try {
+            database.withTransaction {
+                val project = checkNotNull(database.projects().get(projectId)) { "草稿不存在或已被删除" }
+                val mainClips = database.timeline().clips(projectId)
+                    .filter { it.trackType == TrackType.Main }
+                val previous = mainClips.firstOrNull { it.role == role.name }
+                val remaining = mainClips.filterNot { it.id == previous?.id }.toMutableList()
+                val existingOverlays = database.timeline().overlays(projectId)
+                val retainedOverlays = existingOverlays.filterNot { it.anchorClipId == previous?.id }
+                val introDelta = if (role == ClipRole.Intro) {
+                    durationMs - (previous?.durationMs ?: 0L)
+                } else {
+                    0L
+                }
+                val shiftedOverlays = retainedOverlays.map { overlay ->
+                    if (introDelta == 0L) overlay else overlay.copy(
+                        startMs = (overlay.startMs + introDelta).coerceAtLeast(0L),
+                    )
+                }
+
+                val cardClip = createClip(
+                    projectId = projectId,
+                    asset = prepared.asset,
+                    sortOrder = 0,
+                    trackType = TrackType.Main,
+                ).copy(
+                    durationMs = durationMs,
+                    role = role.name,
+                )
+                if (role == ClipRole.Intro) remaining.add(0, cardClip) else remaining.add(cardClip)
+                val cardStartMs = if (role == ClipRole.Intro) {
+                    0L
+                } else {
+                    remaining.dropLast(1).sumOf(ClipEntity::durationMs)
+                }
+                val titleOverlay = OverlayEntity(
+                    id = UUID.randomUUID().toString(),
+                    projectId = projectId,
+                    kind = OverlayKind.Text.name,
+                    content = normalizedTitle,
+                    startMs = cardStartMs,
+                    durationMs = durationMs,
+                    zIndex = (shiftedOverlays.maxOfOrNull(OverlayEntity::zIndex) ?: -1) + 1,
+                    anchorClipId = cardClip.id,
+                    animation = animation.name,
+                )
+
+                database.assets().insert(prepared.asset)
+                database.timeline().clearTrack(projectId, TrackType.Main)
+                database.timeline().upsertClips(
+                    remaining.mapIndexed { index, clip -> clip.copy(sortOrder = index) },
+                )
+                existingOverlays.forEach { database.timeline().deleteOverlay(it) }
+                shiftedOverlays.forEach { database.timeline().upsertOverlay(it) }
+                database.timeline().upsertOverlay(titleOverlay)
+                touch(project)
+            }
+        } catch (error: Exception) {
+            prepared.file.delete()
+            throw error
         }
     }
 
@@ -212,6 +336,22 @@ class ProjectRepository(
                 database.timeline().upsertClip(
                     timelineClip.entity.copy(sourceStartMs = startMs, durationMs = durationMs),
                 )
+                if (
+                    timelineClip.entity.trackType == TrackType.Main &&
+                    timelineClip.entity.role == ClipRole.Content.name
+                ) {
+                    val durationDeltaMs = durationMs - timelineClip.entity.durationMs
+                    if (durationDeltaMs != 0L) {
+                        snapshot.overlays.filter { overlay ->
+                            snapshot.clips.firstOrNull { it.entity.id == overlay.anchorClipId }
+                                ?.entity?.role == ClipRole.Outro.name
+                        }.forEach { overlay ->
+                            database.timeline().upsertOverlay(
+                                overlay.copy(startMs = overlay.startMs + durationDeltaMs),
+                            )
+                        }
+                    }
+                }
                 touch(snapshot.project)
             }
         }
@@ -224,9 +364,18 @@ class ProjectRepository(
             val target = checkNotNull(allClips.firstOrNull { it.id == clipId }) {
                 "片段不存在或已被删除"
             }
+            if (target.trackType == TrackType.Main) {
+                require(target.role == ClipRole.Content.name) { "开场和结尾固定在时间线两端" }
+            }
             val clips = allClips.filter { it.trackType == target.trackType }
             val from = clips.indexOfFirst { it.id == clipId }
             require(from >= 0) { "片段不存在或已被删除" }
+            val destination = from + offset
+            if (target.trackType == TrackType.Main && destination in clips.indices) {
+                require(clips[destination].role == ClipRole.Content.name) {
+                    "正片不能移动到开场之前或结尾之后"
+                }
+            }
             val reordered = EditorRules.moved(clips, from, offset)
             if (reordered === clips || reordered == clips) return@withTransaction
             database.timeline().clearTrack(projectId, target.trackType)
@@ -248,12 +397,36 @@ class ProjectRepository(
             val removed = clips.removeAll { it.id == clipId }
             check(removed) { "片段不存在或已被删除" }
             if (target.trackType == TrackType.Main) {
-                require(clips.isNotEmpty()) { "草稿至少需要保留一个画面片段" }
+                require(clips.any { it.role == ClipRole.Content.name }) {
+                    "草稿至少需要保留一个正片画面"
+                }
+            }
+            val overlays = database.timeline().overlays(projectId)
+            val remainingById = clips.associateBy(ClipEntity::id)
+            val retainedOverlays = overlays.filterNot { it.anchorClipId == clipId }.map { overlay ->
+                when {
+                    target.role == ClipRole.Intro.name -> overlay.copy(
+                        startMs = (overlay.startMs - target.durationMs).coerceAtLeast(0L),
+                    )
+                    target.role == ClipRole.Content.name &&
+                        remainingById[overlay.anchorClipId]?.role == ClipRole.Outro.name -> overlay.copy(
+                        startMs = (overlay.startMs - target.durationMs).coerceAtLeast(0L),
+                    )
+                    else -> overlay
+                }
             }
             database.timeline().clearTrack(projectId, target.trackType)
             database.timeline().upsertClips(
                 clips.mapIndexed { index, clip -> clip.copy(sortOrder = index) },
             )
+            if (
+                retainedOverlays.size != overlays.size ||
+                target.role == ClipRole.Intro.name ||
+                target.role == ClipRole.Content.name
+            ) {
+                overlays.forEach { database.timeline().deleteOverlay(it) }
+                retainedOverlays.forEach { database.timeline().upsertOverlay(it) }
+            }
             touch(project)
         }
     }
@@ -262,9 +435,12 @@ class ProjectRepository(
         withContext(Dispatchers.IO) {
             val value = text.trim()
             require(value.isNotEmpty()) { "文字内容不能为空" }
-            require(startMs >= 0 && durationMs > 0) { "覆盖层时间范围无效" }
             database.withTransaction {
                 val project = checkNotNull(database.projects().get(projectId)) { "草稿不存在或已被删除" }
+                val projectDurationMs = database.timeline().clips(projectId)
+                    .filter { it.trackType == TrackType.Main }
+                    .sumOf(ClipEntity::durationMs)
+                EditorRules.validateOverlayRange(projectDurationMs, startMs, durationMs)
                 val overlays = database.timeline().overlays(projectId)
                 database.timeline().upsertOverlay(
                     OverlayEntity(
@@ -355,6 +531,16 @@ class ProjectRepository(
                 database.timeline().upsertClips(
                     clips.mapIndexed { index, clip -> clip.copy(sortOrder = index) },
                 )
+                database.timeline().overlays(projectId)
+                    .filter { overlay ->
+                        clips.firstOrNull { it.id == overlay.anchorClipId }
+                            ?.role == ClipRole.Outro.name
+                    }
+                    .forEach { overlay ->
+                        database.timeline().upsertOverlay(
+                            overlay.copy(startMs = overlay.startMs + durationMs),
+                        )
+                    }
                 touch(project)
             }
         } catch (error: Exception) {
@@ -365,9 +551,12 @@ class ProjectRepository(
 
     suspend fun addImageOverlay(projectId: String, assetId: String, startMs: Long, durationMs: Long) =
         withContext(Dispatchers.IO) {
-            require(startMs >= 0 && durationMs > 0) { "覆盖层时间范围无效" }
             database.withTransaction {
                 val project = checkNotNull(database.projects().get(projectId)) { "草稿不存在或已被删除" }
+                val projectDurationMs = database.timeline().clips(projectId)
+                    .filter { it.trackType == TrackType.Main }
+                    .sumOf(ClipEntity::durationMs)
+                EditorRules.validateOverlayRange(projectDurationMs, startMs, durationMs)
                 val asset = checkNotNull(database.assets().getByIds(listOf(assetId)).singleOrNull()) {
                     "图片素材不存在"
                 }
@@ -425,10 +614,81 @@ class ProjectRepository(
 
     fun jobs(): JobDao = database.jobs()
 
-    private suspend fun importAsset(sourceUri: Uri): ImportedAsset {
-        val existing = database.assets().getByUri(sourceUri.toString())
-        if (existing != null) return ImportedAsset(existing, copiedIntoAppStorage = false)
+    private fun createTitleCardAsset(
+        snapshot: ProjectSnapshot,
+        role: ClipRole,
+        animation: OverlayAnimation,
+    ): PreparedTitleCard {
+        val firstContent = snapshot.clips.firstOrNull { it.entity.role == ClipRole.Content.name }
+        val landscape = firstContent?.asset?.let { it.width > it.height } == true
+        val square = firstContent?.asset?.let { it.width > 0 && it.width == it.height } == true
+        val (width, height) = when {
+            square -> 1_080 to 1_080
+            landscape -> 1_280 to 720
+            else -> 720 to 1_280
+        }
+        val assetId = UUID.randomUUID().toString()
+        val directory = File(context.filesDir, "assets").apply { mkdirs() }
+        check(directory.isDirectory) { "无法创建素材目录" }
+        val file = File(directory, "$assetId.png")
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
+            val colors = when (animation) {
+                OverlayAnimation.Fade -> intArrayOf(0xFF080B14.toInt(), 0xFF182238.toInt())
+                OverlayAnimation.Zoom -> intArrayOf(0xFF10172A.toInt(), 0xFF3457D5.toInt())
+                OverlayAnimation.SlideUp -> intArrayOf(0xFF12231E.toInt(), 0xFF1E6654.toInt())
+                OverlayAnimation.None -> error("无效的动画模板")
+            }
+            val gradient = LinearGradient(
+                0f,
+                0f,
+                width.toFloat(),
+                height.toFloat(),
+                colors,
+                null,
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), Paint().apply {
+                shader = gradient
+            })
+            val accent = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x33FFFFFF
+            }
+            val radius = minOf(width, height) * 0.32f
+            canvas.drawCircle(width * 0.86f, height * 0.14f, radius, accent)
+            canvas.drawCircle(width * 0.08f, height * 0.92f, radius * 0.65f, accent)
+            file.outputStream().buffered().use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "无法生成动画背景" }
+            }
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        } finally {
+            bitmap.recycle()
+        }
+        check(file.length() > 0) { "生成的动画背景为空" }
+        val uri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.files", file)
+        val label = if (role == ClipRole.Intro) "开场" else "结尾"
+        return PreparedTitleCard(
+            asset = AssetEntity(
+                id = assetId,
+                uri = uri.toString(),
+                displayName = "${label}_${animation.name}.png",
+                mimeType = "image/png",
+                kind = AssetKind.Image.name,
+                durationMs = 0,
+                width = width,
+                height = height,
+                sizeBytes = file.length(),
+                source = AssetSource.GeneratedTitleCard.name,
+                createdAtMs = System.currentTimeMillis(),
+            ),
+            file = file,
+        )
+    }
 
+    private fun prepareImportedAsset(sourceUri: Uri): PreparedImport {
         val metadata = queryNameAndMime(sourceUri, null, null)
         val kind = kindFromMime(metadata.second)
         val extension = extensionFor(metadata.second, metadata.first)
@@ -437,39 +697,35 @@ class ProjectRepository(
         val id = UUID.randomUUID().toString()
         val partial = File(targetDirectory, "$id.$extension.part")
         val target = File(targetDirectory, "$id.$extension")
-        try {
+        return try {
             val input = checkNotNull(context.contentResolver.openInputStream(sourceUri)) {
                 "无法打开所选素材"
             }
             input.use { source -> partial.outputStream().buffered().use(source::copyTo) }
             check(partial.length() > 0) { "所选素材为空文件" }
             check(partial.renameTo(target)) { "无法完成素材导入" }
+            val localUri = FileProvider.getUriForFile(
+                context,
+                "${BuildConfig.APPLICATION_ID}.files",
+                target,
+            )
+            val asset = readMetadata(
+                uri = localUri,
+                requestedName = metadata.first,
+                requestedMime = metadata.second,
+                knownId = id,
+                knownKind = kind,
+                knownSize = target.length(),
+            ).copy(source = AssetSource.Imported.name)
+            PreparedImport(
+                imported = ImportedAsset(asset, copiedIntoAppStorage = true),
+                file = target,
+            )
         } catch (error: Exception) {
             partial.delete()
             target.delete()
             throw error
         }
-
-        val localUri = FileProvider.getUriForFile(
-            context,
-            "${BuildConfig.APPLICATION_ID}.files",
-            target,
-        )
-        val asset = readMetadata(
-            uri = localUri,
-            requestedName = metadata.first,
-            requestedMime = metadata.second,
-            knownId = id,
-            knownKind = kind,
-            knownSize = target.length(),
-        ).copy(source = AssetSource.Imported.name)
-        try {
-            database.assets().insert(asset)
-        } catch (error: Exception) {
-            target.delete()
-            throw error
-        }
-        return ImportedAsset(asset, copiedIntoAppStorage = true)
     }
 
     private fun readMetadata(
@@ -485,9 +741,18 @@ class ProjectRepository(
         var durationMs = 0L
         var width = 0
         var height = 0
-        val retriever = MediaMetadataRetriever()
-        try {
-            if (kind != AssetKind.Subtitle && kind != AssetKind.Document) {
+        if (kind == AssetKind.Image) {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            val input = checkNotNull(context.contentResolver.openInputStream(uri)) {
+                "无法打开图片素材"
+            }
+            input.use { BitmapFactory.decodeStream(it, null, options) }
+            width = options.outWidth.coerceAtLeast(0)
+            height = options.outHeight.coerceAtLeast(0)
+            require(width > 0 && height > 0) { "无法读取图片尺寸" }
+        } else if (kind != AssetKind.Subtitle && kind != AssetKind.Document) {
+            val retriever = MediaMetadataRetriever()
+            try {
                 retriever.setDataSource(context, uri)
                 durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                     ?.toLongOrNull()?.coerceAtLeast(0) ?: 0
@@ -495,19 +760,9 @@ class ProjectRepository(
                     ?.toIntOrNull()?.coerceAtLeast(0) ?: width
                 height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                     ?.toIntOrNull()?.coerceAtLeast(0) ?: height
-                if (
-                    kind == AssetKind.Image &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                    (width == 0 || height == 0)
-                ) {
-                    width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_IMAGE_WIDTH)
-                        ?.toIntOrNull()?.coerceAtLeast(0) ?: width
-                    height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_IMAGE_HEIGHT)
-                        ?.toIntOrNull()?.coerceAtLeast(0) ?: height
-                }
+            } finally {
+                retriever.release()
             }
-        } finally {
-            retriever.release()
         }
         val size = knownSize ?: querySize(uri)
         if (kind == AssetKind.Video || kind == AssetKind.Audio) {
@@ -662,4 +917,14 @@ class ProjectRepository(
     companion object {
         private const val DEFAULT_IMAGE_DURATION_MS = 3_000L
     }
+
+    private data class PreparedImport(
+        val imported: ImportedAsset,
+        val file: File,
+    )
+
+    private data class PreparedTitleCard(
+        val asset: AssetEntity,
+        val file: File,
+    )
 }

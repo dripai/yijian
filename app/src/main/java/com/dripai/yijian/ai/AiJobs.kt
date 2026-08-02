@@ -183,11 +183,11 @@ class AiJobManager(
 
     private fun validateResult(uri: Uri, mimeType: String) {
         require(mimeType in ALLOWED_RESULT_MIME_TYPES) { "AI 返回了不支持的格式：$mimeType" }
-        val descriptor = checkNotNull(context.contentResolver.openAssetFileDescriptor(uri, "r")) {
+        val input = checkNotNull(context.contentResolver.openInputStream(uri)) {
             "无法打开 AI 结果"
         }
-        descriptor.use {
-            require(it.length != 0L) { "AI 返回了空文件" }
+        input.buffered().use {
+            require(it.read() >= 0) { "AI 返回了空文件" }
         }
         if (mimeType.startsWith("video/") || mimeType.startsWith("audio/")) {
             val retriever = MediaMetadataRetriever()
